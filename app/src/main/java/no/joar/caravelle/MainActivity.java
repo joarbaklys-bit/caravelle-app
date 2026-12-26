@@ -2,6 +2,23 @@ package no.joar.caravelle;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.ParcelUuid;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
@@ -29,6 +46,7 @@ import android.widget.LinearLayout;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -41,6 +59,7 @@ import java.util.Calendar;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -56,7 +75,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "2.0";
+    static final String VERSJON = "2.1";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023;
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "LIVE", "KJ\u00d8R", "TUR", "VARMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
@@ -70,7 +89,7 @@ public class MainActivity extends Activity {
     // ---------- data ----------
     final Object laas = new Object();
     volatile String r4Ip, pcIp;
-    volatile long r4T, pcT, stromT, kmT;
+    volatile long r4T, pcT, stromT, kmT, r4UdpT;
     double v = Double.NaN, rpm = Double.NaN, boost = Double.NaN, hp = Double.NaN, nm = Double.NaN, kv = Double.NaN,
             lpm = Double.NaN, lpmSnitt = Double.NaN, last = Double.NaN;
     String gear = "", ghost = "";
@@ -119,6 +138,7 @@ public class MainActivity extends Activity {
         startTraad(new Runnable() { public void run() { lytt(R4_INN); } });
         startTraad(new Runnable() { public void run() { lytt(STROM); } });
         startTraad(new Runnable() { public void run() { leter(); } });
+        bleStart();
         ui.post(tikk);
         visSide(side);
     }
@@ -208,6 +228,174 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Avbryt", null).show();
     }
 
+    // ---------- Bluetooth-bro (ESP-skjermen V69) ----------
+    // Naar radioens WiFi brukes til traadloes CarPlay, kommer R4-meldingene og live-data via skjermen over Bluetooth LE.
+    static final UUID BLE_SVC = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+    static final UUID BLE_RX = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
+    static final UUID BLE_TX = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
+    static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    BluetoothAdapter ba;
+    volatile BluetoothGatt gatt;
+    volatile BluetoothGattCharacteristic bleRx;
+    volatile boolean bleKlar = false, bleSkanner = false;
+    volatile long bleT = 0, bleForsok = 0;
+    volatile String bleTxt = "starter ...", bleVer = "";
+    final ByteArrayOutputStream bleBuf = new ByteArrayOutputStream();
+
+    String[] bleTillatelser() {
+        if (Build.VERSION.SDK_INT >= 31) return new String[] { "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT" };
+        return new String[] { "android.permission.ACCESS_FINE_LOCATION" };
+    }
+
+    boolean bleLov() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        for (String t : bleTillatelser()) if (checkSelfPermission(t) != PackageManager.PERMISSION_GRANTED) return false;
+        return true;
+    }
+
+    void bleStart() {
+        try {
+            BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+            ba = bm == null ? null : bm.getAdapter();
+        } catch (Exception e) { ba = null; }
+        if (ba == null) { bleTxt = "radioen har ikke Bluetooth LE"; return; }
+        if (Build.VERSION.SDK_INT >= 23 && !bleLov()) {
+            bleTxt = "venter paa tillatelse";
+            try { requestPermissions(bleTillatelser(), 77); } catch (Exception ignored) { }
+        }
+        startTraad(new Runnable() { public void run() { bleLeter(); } });
+    }
+
+    void bleLeter() {
+        while (kjorer) {
+            try {
+                long n = System.currentTimeMillis();
+                if (!bleLov()) bleTxt = "mangler tillatelse (Bluetooth i appinnstillinger)";
+                else if (!ba.isEnabled()) bleTxt = "Bluetooth er av paa radioen";
+                else if (bleKlar && n - bleT > 20000) { bleTxt = "skjermen svarer ikke, kobler paa nytt"; bleLukk(); }
+                else if (!bleKlar && gatt != null && n - bleForsok > 20000) { bleTxt = "tilkobling hang, proever igjen"; bleLukk(); }
+                else if (!bleKlar && gatt == null && !bleSkanner) bleSkann();
+                if (bleKlar && n - bleT > 8000) bleSkriv("PING");
+            } catch (Exception e) { bleTxt = "feil: " + e.getClass().getSimpleName(); }
+            sov(4000);
+        }
+    }
+
+    void bleLukk() {
+        bleKlar = false; bleRx = null;
+        BluetoothGatt g = gatt; gatt = null;
+        try { if (g != null) { g.disconnect(); g.close(); } } catch (Exception ignored) { }
+    }
+
+    final ScanCallback bleScanCb = new ScanCallback() {
+        @Override public void onScanResult(int type, ScanResult r) {
+            if (gatt != null || r == null || r.getDevice() == null) return;
+            bleStoppSkann();
+            bleKoble(r.getDevice());
+        }
+        @Override public void onScanFailed(int kode) { bleSkanner = false; bleTxt = "skanning feilet (" + kode + ")"; }
+    };
+
+    void bleSkann() {
+        try {
+            BluetoothLeScanner sc = ba.getBluetoothLeScanner();
+            if (sc == null) { bleTxt = "skanner ikke tilgjengelig"; return; }
+            List<ScanFilter> f = new ArrayList<>();
+            f.add(new ScanFilter.Builder().setServiceUuid(new ParcelUuid(BLE_SVC)).build());
+            ScanSettings st = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
+            bleSkanner = true; bleTxt = "leter etter ESP-skjermen ...";
+            sc.startScan(f, st, bleScanCb);
+            ui.postDelayed(new Runnable() { public void run() { if (bleSkanner) { bleStoppSkann(); if (gatt == null) bleTxt = "fant ikke ESP-skjermen (V69), proever igjen"; } } }, 10000);
+        } catch (SecurityException e) { bleSkanner = false; bleTxt = "mangler tillatelse"; }
+        catch (Exception e) { bleSkanner = false; bleTxt = "skanning feilet"; }
+    }
+
+    void bleStoppSkann() {
+        bleSkanner = false;
+        try { BluetoothLeScanner sc = ba.getBluetoothLeScanner(); if (sc != null) sc.stopScan(bleScanCb); } catch (Exception ignored) { }
+    }
+
+    void bleKoble(BluetoothDevice d) {
+        bleTxt = "kobler til skjermen ...";
+        bleForsok = System.currentTimeMillis();
+        try {
+            if (Build.VERSION.SDK_INT >= 23) gatt = d.connectGatt(this, false, bleCb, BluetoothDevice.TRANSPORT_LE);
+            else gatt = d.connectGatt(this, false, bleCb);
+        } catch (Exception e) { gatt = null; bleTxt = "tilkobling feilet"; }
+    }
+
+    final BluetoothGattCallback bleCb = new BluetoothGattCallback() {
+        @Override public void onConnectionStateChange(BluetoothGatt g, int status, int ny) {
+            try {
+                if (ny == BluetoothProfile.STATE_CONNECTED) {
+                    bleTxt = "koblet, setter opp ...";
+                    if (!g.requestMtu(247)) g.discoverServices();
+                } else if (ny == BluetoothProfile.STATE_DISCONNECTED) {
+                    bleKlar = false; bleRx = null; bleTxt = "frakoblet";
+                    try { g.close(); } catch (Exception ignored) { }
+                    if (gatt == g) gatt = null;
+                }
+            } catch (Exception e) { bleTxt = "feil ved tilkobling"; }
+        }
+        @Override public void onMtuChanged(BluetoothGatt g, int mtu, int status) {
+            try { g.discoverServices(); } catch (Exception ignored) { }
+        }
+        @Override public void onServicesDiscovered(BluetoothGatt g, int status) {
+            try {
+                BluetoothGattService sv = g.getService(BLE_SVC);
+                if (sv == null) { bleTxt = "skjermen mangler Caravelle-tjenesten"; bleLukk(); return; }
+                BluetoothGattCharacteristic tx = sv.getCharacteristic(BLE_TX);
+                bleRx = sv.getCharacteristic(BLE_RX);
+                if (tx == null || bleRx == null) { bleTxt = "feil tjeneste paa skjermen"; bleLukk(); return; }
+                g.setCharacteristicNotification(tx, true);
+                BluetoothGattDescriptor de = tx.getDescriptor(CCCD);
+                if (de != null) { de.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE); g.writeDescriptor(de); }
+                synchronized (bleBuf) { bleBuf.reset(); }
+                bleT = System.currentTimeMillis();
+                bleKlar = true; bleTxt = "koblet";
+            } catch (Exception e) { bleTxt = "oppsett feilet"; }
+        }
+        @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch, byte[] verdi) { bleData(verdi); }
+        @SuppressWarnings("deprecation")
+        @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch) { bleData(ch.getValue()); }
+    };
+
+    void bleData(byte[] b) {
+        if (b == null) return;
+        bleT = System.currentTimeMillis();
+        List<String> linjer = new ArrayList<>();
+        synchronized (bleBuf) {
+            for (byte x : b) {
+                if (x == '\n') { linjer.add(new String(bleBuf.toByteArray(), Charset.forName("UTF-8"))); bleBuf.reset(); }
+                else if (bleBuf.size() < 65536) bleBuf.write(x);
+            }
+        }
+        for (String l : linjer) {
+            if (l.length() < 2 || l.charAt(1) != '|') continue;
+            String t = l.substring(2).trim();
+            char k = l.charAt(0);
+            if (k == '0') r4Linje(t, null);
+            else if (k == '3') { if (t.startsWith("{")) strom(t, null); }
+            else if (k == 'V') { if (t.startsWith("ESP")) bleVer = t; }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    void bleSkriv(String kmd) {
+        try {
+            BluetoothGatt g = gatt; BluetoothGattCharacteristic c = bleRx;
+            if (g == null || c == null) return;
+            c.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            c.setValue(kmd.getBytes("US-ASCII"));
+            g.writeCharacteristic(c);
+        } catch (Exception ignored) { }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int kode, String[] tl, int[] svar) {
+        if (kode == 77) bleTxt = bleLov() ? "tillatelse gitt" : "tillatelse avslaatt";
+    }
+
     // ---------- nettverk ----------
     void settR4(String ip) {
         r4T = System.currentTimeMillis();
@@ -267,6 +455,7 @@ public class MainActivity extends Activity {
                 if (port == STROM) { if (t.startsWith("{")) strom(t, fra); continue; }
                 if (mineIp().contains(fra)) continue;
                 if (port == R4_INN) { if (t.startsWith("PC:HB")) settPc(fra); continue; }
+                r4UdpT = System.currentTimeMillis();
                 r4Linje(t, fra);
             } catch (Exception e) {
                 try { if (s != null) s.close(); } catch (Exception ignored) { }
@@ -290,6 +479,7 @@ public class MainActivity extends Activity {
     // Sender en kommando til R4: direkte til R4-ens adresse og som kringkasting (R4 utfoerer den bare en gang)
     void send(final String kmd, final boolean vis) {
         if (vis) settMelding("Sendt: " + kmd);
+        if (bleKlar && (r4UdpT == 0 || System.currentTimeMillis() - r4UdpT > 15000)) { bleSkriv(kmd); if (vis) settMelding("Sendt via Bluetooth: " + kmd); return; }
         startTraad(new Runnable() {
             public void run() {
                 try {
@@ -318,7 +508,8 @@ public class MainActivity extends Activity {
     static double tall(String s) { try { return Double.parseDouble(s); } catch (Exception e) { return Double.NaN; } }
 
     void r4Linje(String t, String fra) {
-        if (t.contains(">>>") || t.startsWith("KUPETEMP") || t.startsWith("UTETEMP")) settR4(fra);
+        if (fra == null) r4T = System.currentTimeMillis();
+        else if (t.contains(">>>") || t.startsWith("KUPETEMP") || t.startsWith("UTETEMP")) settR4(fra);
         long n = System.currentTimeMillis();
         synchronized (laas) {
             Matcher m;
@@ -362,7 +553,7 @@ public class MainActivity extends Activity {
         try {
             JSONObject o = new JSONObject(t);
             if (!"CV".equals(o.optString("k"))) return;
-            settPc(fra);
+            if (fra != null) settPc(fra);
             synchronized (laas) {
                 stromT = System.currentTimeMillis();
                 v = jd(o, "v"); rpm = jd(o, "rpm"); boost = jd(o, "boost"); hp = jd(o, "hp"); nm = jd(o, "nm");
@@ -740,6 +931,7 @@ public class MainActivity extends Activity {
         void status(Canvas c) {
             long n = System.currentTimeMillis();
             String[][] rad = {
+                    { "BLUETOOTH", bleKlar ? "koblet til skjermen (" + (bleVer.isEmpty() ? "ESP" : bleVer) + ")" + (fersk(r4UdpT, 15000) ? ", WiFi brukes" : ", R4 via skjermen") : bleTxt, bleKlar ? "OK" : "AV" },
                     { "R4", r4Ip == null ? "leter ..." : r4Ip + "  " + r4Ver + "  nett " + r4Nett, fersk(r4T, 60000) ? "OK" : "BORTE" },
                     { "PC / NODE-RED", pcIp == null ? "ikke funnet" : pcIp, fersk(pcT, 20000) ? "OK" : "AV" },
                     { "LIVE-DATA FRA PC", fersk(stromT, 3000) ? "5 pakker i sekundet" : (stromT == 0 ? "ingen enn\u00e5" : "sist for " + siden(stromT)), fersk(stromT, 3000) ? "OK" : "AV" },
@@ -845,6 +1037,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         kjorer = false;
+        try { if (gatt != null) gatt.close(); } catch (Exception ignored) { }
         try { if (s5020 != null) s5020.close(); } catch (Exception ignored) { }
         try { if (s5021 != null) s5021.close(); } catch (Exception ignored) { }
         try { if (s5023 != null) s5023.close(); } catch (Exception ignored) { }
