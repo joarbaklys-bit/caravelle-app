@@ -75,7 +75,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "2.2";
+    static final String VERSJON = "2.3";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023;
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "LIVE", "KJ\u00d8R", "TUR", "VARMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
@@ -92,7 +92,9 @@ public class MainActivity extends Activity {
     volatile long r4T, pcT, stromT, kmT, r4UdpT;
     double v = Double.NaN, rpm = Double.NaN, boost = Double.NaN, hp = Double.NaN, nm = Double.NaN, kv = Double.NaN,
             lpm = Double.NaN, lpmSnitt = Double.NaN, last = Double.NaN;
-    String gear = "", ghost = "";
+    String gear = "", ghost = "", ghostRaa = "";
+    double gop = Double.NaN;
+    long ghostFra = 0;
     double odo = Double.NaN, tripp = Double.NaN, dag = Double.NaN, tankKm = Double.NaN, fartR4 = Double.NaN;
     long trippTid = 0, dagTid = 0;
     double kupe = Double.NaN, ute = Double.NaN, vann = Double.NaN;
@@ -558,7 +560,13 @@ public class MainActivity extends Activity {
                 stromT = System.currentTimeMillis();
                 v = jd(o, "v"); rpm = jd(o, "rpm"); boost = jd(o, "boost"); hp = jd(o, "hp"); nm = jd(o, "nm");
                 kv = jd(o, "kv"); lpm = jd(o, "lpm"); lpmSnitt = jd(o, "lpmSnitt"); last = jd(o, "last");
-                gear = o.optString("gear", ""); ghost = o.optString("ghost", "");
+                gear = o.optString("gear", "");
+                // 2.3: girforslaget vises bare naar det er tydelig, som paa HDMI-skjermen (KJORECOMPUTER 1)
+                String gr = o.optString("ghost", ""); gop = jd(o, "gop");
+                long nn = System.currentTimeMillis();
+                if (!gr.equals(ghostRaa)) { ghostRaa = gr; ghostFra = nn; }
+                boolean tydelig = Double.isNaN(gop) ? nn - ghostFra >= 1500 : gop >= 0.35;
+                ghost = (!gr.isEmpty() && !gr.equals(gear) && tydelig) ? gr : "";
                 JSONObject tu = o.optJSONObject("tur");
                 if (tu != null) { turSkift = jd(tu, "skift"); turTopp = jd(tu, "topp"); turBoost = jd(tu, "boost"); turRo = jd(tu, "ro"); turKjort = jd(tu, "kjort"); }
                 JSONObject km = o.optJSONObject("km");   // 2.2: tripp og km-teller via Node-RED (samme som TUR-siden paa PC-en)
