@@ -71,14 +71,14 @@ import java.util.regex.Pattern;
  *  - fra Node-RED (UDP 5023, 5 ganger i sekundet): turtall, boost, effekt, moment, gir, forbruk, tur og dagstatistikk.
  *  - PC-ens hjerteslag PC:HB (UDP 5021) gir PC-ens adresse.
  * Kommandoer til R4 sendes paa UDP 5021 (WEBASTO:START, DIESEL:OPP osv.).
- * Sider: LIVE, KJOER, TUR, VARMER, BIL, GRAF, STATUS, PC (dashbordet) og R4 (R4-ens nettside).
+ * Sider: LIVE, KJOER, TUR, VARMER, TIMER, BIL, GRAF, STATUS, PC (dashbordet) og R4 (R4-ens nettside).
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "2.3";
+    static final String VERSJON = "2.4";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023;
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
-    static final String[] SIDER = { "LIVE", "KJ\u00d8R", "TUR", "VARMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
+    static final String[] SIDER = { "LIVE", "KJ\u00d8R", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
 
     final Handler ui = new Handler(Looper.getMainLooper());
     SharedPreferences pref;
@@ -123,6 +123,12 @@ public class MainActivity extends Activity {
     final List<Button> nav = new ArrayList<>();
     String turValg = "tripp";
 
+    // ---------- timer (2.4): R4 er fasiten, saa radioen, telefonen og ESP-skjermen viser det samme ----------
+    String tVarmer = "DIESEL";
+    int tKjor = 30, tStart = 7 * 60;
+    String dslTimer = "", wbTimer = "";
+    long dslTimerT = 0, wbTimerT = 0, tSpurt = 0;
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -131,6 +137,8 @@ public class MainActivity extends Activity {
         r4Ip = pref.getString("r4", null);
         pcIp = pref.getString("pc", null);
         side = pref.getInt("side", 0);
+        if (pref.getInt("sideVer", 0) < 24) { side = 0; pref.edit().putInt("sideVer", 24).apply(); }
+        tVarmer = pref.getString("tVarmer", "DIESEL"); tKjor = pref.getInt("tKjor", 30); tStart = pref.getInt("tStart", 7 * 60);
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) { lock = wm.createMulticastLock("caravelle"); lock.setReferenceCounted(false); lock.acquire(); }
@@ -177,7 +185,7 @@ public class MainActivity extends Activity {
             k.setTextColor(Color.WHITE);
             k.setPadding(0, 0, 0, 0);
             k.setOnClickListener(new View.OnClickListener() { public void onClick(View x) { visSide(nr); } });
-            if (i == 8) k.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View x) { skrivIp(); return true; } });
+            if (i == 9) k.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View x) { skrivIp(); return true; } });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
             lp.setMargins(3, 3, 3, 3);
             bunn.addView(k, lp);
@@ -192,19 +200,20 @@ public class MainActivity extends Activity {
 
     void visSide(int s) {
         side = s;
+        if (s == 4) timerSjekk();
         pref.edit().putInt("side", s).apply();
         for (int i = 0; i < nav.size(); i++) nav.get(i).setBackgroundColor(i == s ? Color.rgb(30, 110, 170) : Color.rgb(22, 40, 56));
-        boolean nett = s >= 7;
+        boolean nett = s >= 8;
         web.setVisibility(nett ? View.VISIBLE : View.GONE);
         tavle.setVisibility(nett ? View.GONE : View.VISIBLE);
         if (nett) {
             String url = null;
-            if (s == 7 && pcIp != null) url = "http://" + pcIp + PC_SIDE;
-            if (s == 8 && r4Ip != null) url = "http://" + r4Ip + "/";
+            if (s == 8 && pcIp != null) url = "http://" + pcIp + PC_SIDE;
+            if (s == 9 && r4Ip != null) url = "http://" + r4Ip + "/";
             if (url == null) {
                 webUrl = "";
                 web.loadData("<html><body style='background:#03090f;color:#cde;font-family:sans-serif;padding:30px;font-size:20px'>"
-                        + (s == 7 ? "Fant ikke PC-en. Den sender hjerteslag naar Node-RED kjorer." : "Leter etter R4 ... Hold inne R4-knappen for aa skrive adressen selv.")
+                        + (s == 8 ? "Fant ikke PC-en. Den sender hjerteslag naar Node-RED kjorer." : "Leter etter R4 ... Hold inne R4-knappen for aa skrive adressen selv.")
                         + "</body></html>", "text/html", "utf-8");
             } else if (!url.equals(webUrl)) { webUrl = url; web.loadUrl(url); }
         }
@@ -213,7 +222,7 @@ public class MainActivity extends Activity {
 
     final Runnable tikk = new Runnable() {
         public void run() {
-            if (side < 7) tavle.invalidate();
+            if (side < 8) tavle.invalidate();
             ui.postDelayed(this, 150);
         }
     };
@@ -225,7 +234,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("R4-kortets adresse").setView(e)
                 .setPositiveButton("OK", (d, w) -> {
                     String ip = e.getText().toString().trim();
-                    if (ip.length() > 6) { settR4(ip); webUrl = ""; visSide(8); }
+                    if (ip.length() > 6) { settR4(ip); webUrl = ""; visSide(9); }
                 })
                 .setNegativeButton("Avbryt", null).show();
     }
@@ -538,10 +547,15 @@ public class MainActivity extends Activity {
                 }
                 Matcher q2 = P_INN.matcher(x);
                 if (q2.find()) { dslModus = q2.group(1); dslInnst = Integer.parseInt(q2.group(2)); }
+            } else if (t.contains("DIESEL TIMER:") || (t.contains("DIESEL:") && t.toLowerCase(Locale.ROOT).contains("timer"))) {
+                dslTimer = t.replace(">>>", "").replace("<<<", "").trim(); dslTimerT = n;
+                dslTxt = dslTimer; dslT = n;
             } else if (t.contains("DIESEL") && t.contains(">>>")) {
                 dslTxt = t.replace(">>>", "").replace("<<<", "").trim(); dslT = n;
             } else if (t.contains("WEBASTO") && t.contains(">>>")) {
                 wbTxt = t.replace(">>>", "").replace("<<<", "").trim(); wbT = n;
+                String lt = t.toLowerCase(Locale.ROOT);
+                if (lt.contains("timer") || lt.contains("stopper")) { wbTimer = wbTxt; wbTimerT = n; }
             }
         }
     }
@@ -632,8 +646,9 @@ public class MainActivity extends Activity {
                     case 1: kjor(c); break;
                     case 2: tur(c); break;
                     case 3: varmer(c); break;
-                    case 4: bil(c); break;
-                    case 5: graf(c); break;
+                    case 4: timer(c); break;
+                    case 5: bil(c); break;
+                    case 6: graf(c); break;
                     default: status(c);
                 }
                 long n = System.currentTimeMillis();
@@ -884,6 +899,65 @@ public class MainActivity extends Activity {
                 knapp(c, new RectF(ds.left + 12 * s + i * (w4 + 8 * s), y2, ds.left + 12 * s + i * (w4 + 8 * s) + w4, y2 + bh * 0.7f), k[i][0], BLAA, k[i][1]);
         }
 
+        // ----- TIMER -----
+        void timer(Canvas c) {
+            float mid = W * 0.58f;
+            RectF v = new RectF(10 * s, 10 * s, mid - 5 * s, H - 8 * s);
+            RectF h = new RectF(mid + 5 * s, 10 * s, W - 10 * s, H - 8 * s);
+            kort(c, v, KANT);
+            tekst(c, "SETT TIMER", v.left + 16 * s, v.top + 30 * s, 20, TEKST, Paint.Align.LEFT, true);
+            tekst(c, "lagres i R4 \u00b7 virker uten PC og telefon", v.right - 16 * s, v.top + 30 * s, 12, DEMP, Paint.Align.RIGHT, false);
+            float bx = v.left + 12 * s, bw3 = (v.width() - 24 * s - 16 * s) / 3, rh = Math.min(54 * s, v.height() * 0.13f);
+            float y = v.top + 44 * s;
+            String[][] vv = { { "KINAVARMER", "DIESEL" }, { "WEBASTO", "WEBASTO" }, { "BEGGE", "BEGGE" } };
+            for (int i = 0; i < 3; i++) valg(c, new RectF(bx + i * (bw3 + 8 * s), y, bx + i * (bw3 + 8 * s) + bw3, y + rh), vv[i][0], tVarmer.equals(vv[i][1]), "TV:" + vv[i][1]);
+            y += rh + 12 * s;
+            tekst(c, "START KL.", v.left + 16 * s, y + 16 * s, 12, DEMP, Paint.Align.LEFT, true);
+            int om = minTilStart();
+            tekst(c, (om > 0 && om <= 1440 && klokkeOm(System.currentTimeMillis(), om).startsWith("i morgen") ? "i morgen" : "i dag") + " \u00b7 om " + (om / 60 > 0 ? (om / 60) + " t " : "") + (om % 60) + " min",
+                    v.right - 16 * s, y + 16 * s, 13, DEMP, Paint.Align.RIGHT, false);
+            float ty = y + 20 * s, th = rh * 1.5f;
+            tekst(c, klokke(tStart), v.centerX(), ty + th * 0.82f, th * 0.85f / s, GULL, Paint.Align.CENTER, true);
+            float kw = (v.width() - 24 * s) * 0.17f;
+            knapp(c, new RectF(bx, ty, bx + kw, ty + th * 0.45f), "\u22121 t", BLAA, "TK:-60");
+            knapp(c, new RectF(bx, ty + th * 0.55f, bx + kw, ty + th), "\u221210", BLAA, "TK:-10");
+            knapp(c, new RectF(v.right - 12 * s - kw, ty, v.right - 12 * s, ty + th * 0.45f), "+1 t", BLAA, "TK:60");
+            knapp(c, new RectF(v.right - 12 * s - kw, ty + th * 0.55f, v.right - 12 * s, ty + th), "+10", BLAA, "TK:10");
+            y = ty + th + 10 * s;
+            knapp(c, new RectF(bx, y, bx + kw * 1.6f, y + rh * 0.8f), "OM 15 MIN", BLAA, "TNAA");
+            tekst(c, "KJ\u00d8RETID", bx + kw * 1.6f + 14 * s, y + rh * 0.55f, 12, DEMP, Paint.Align.LEFT, true);
+            int[] mm = { 20, 30, 45, 60, 90 };
+            float mx0 = bx + kw * 1.6f + 90 * s, mw = (v.right - 12 * s - mx0 - 4 * 6 * s) / 5;
+            for (int i = 0; i < 5; i++) valg(c, new RectF(mx0 + i * (mw + 6 * s), y, mx0 + i * (mw + 6 * s) + mw, y + rh * 0.8f), mm[i] + "", tKjor == mm[i], "TM:" + mm[i]);
+            float by = v.bottom - rh - 12 * s, bw2 = (v.width() - 36 * s) / 2;
+            knapp(c, new RectF(bx, by, bx + bw2, by + rh), "SETT TIMER", GRONN, "TSETT");
+            knapp(c, new RectF(v.right - 12 * s - bw2, by, v.right - 12 * s, by + rh), "AVBRYT", ROED, "TAVBRYT");
+
+            kort(c, h, KANT);
+            tekst(c, "DETTE STAAR I R4", h.left + 16 * s, h.top + 30 * s, 20, TEKST, Paint.Align.LEFT, true);
+            float hy = h.top + 70 * s;
+            String dt = timerTolk(dslTimer, dslTimerT), wt = timerTolk(wbTimer, wbTimerT);
+            tekst(c, "KINAVARMER", h.left + 16 * s, hy, 14, DEMP, Paint.Align.LEFT, true);
+            tekst(c, forkort(dt, 40), h.left + 16 * s, hy + 30 * s, 19, dt.startsWith("starter") || dt.startsWith("G\u00c5R") ? GULL : TEKST, Paint.Align.LEFT, true);
+            if (dslTimerT > 0) tekst(c, "sjekket for " + siden(dslTimerT) + " siden", h.left + 16 * s, hy + 50 * s, 12, DEMP, Paint.Align.LEFT, false);
+            hy += 100 * s;
+            tekst(c, "WEBASTO", h.left + 16 * s, hy, 14, DEMP, Paint.Align.LEFT, true);
+            tekst(c, forkort(wt, 40), h.left + 16 * s, hy + 30 * s, 19, wt.startsWith("starter") || wt.startsWith("G\u00c5R") ? GULL : TEKST, Paint.Align.LEFT, true);
+            if (wbTimerT > 0) tekst(c, "sjekket for " + siden(wbTimerT) + " siden", h.left + 16 * s, hy + 50 * s, 12, DEMP, Paint.Align.LEFT, false);
+            tekst(c, "Samme timer vises p\u00e5 telefonen og ESP-skjermen.", h.left + 16 * s, h.bottom - rh - 30 * s, 12, DEMP, Paint.Align.LEFT, false);
+            knapp(c, new RectF(h.left + 12 * s, h.bottom - rh - 12 * s, h.right - 12 * s, h.bottom - 12 * s), "SJEKK R4", BLAA, "TSJEKK");
+        }
+
+        void valg(Canvas c, RectF r, String t, boolean paa, String handl) {
+            p.setStyle(Paint.Style.FILL); p.setColor(paa ? Color.rgb(30, 110, 170) : Color.rgb(22, 40, 56));
+            c.drawRoundRect(r, 12 * s, 12 * s, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(paa ? Color.WHITE : KANT);
+            c.drawRoundRect(r, 12 * s, 12 * s, p);
+            float st = Math.min(18, r.height() / s * 0.38f);
+            tekst(c, t, r.centerX(), r.centerY() + st * s * 0.35f, st, TEKST, Paint.Align.CENTER, true);
+            knapper.add(new Knapp(r, handl));
+        }
+
         // ----- BIL -----
         void bil(Canvas c) {
             float bx = 30 * s, by = 30 * s, bw = W * 0.5f, bh = H * 0.7f;
@@ -972,9 +1046,79 @@ public class MainActivity extends Activity {
     // ---------- handlinger ----------
     void handling(String a) {
         if (a.startsWith("TUR:")) { turValg = a.substring(4); return; }
+        if (a.startsWith("TV:")) { tVarmer = a.substring(3); pref.edit().putString("tVarmer", tVarmer).apply(); return; }
+        if (a.startsWith("TK:")) { tStart = ((tStart + Integer.parseInt(a.substring(3))) % 1440 + 1440) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
+        if (a.equals("TNAA")) { Calendar k = Calendar.getInstance(); tStart = ((k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE) + 15 + 4) / 5 * 5) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
+        if (a.startsWith("TM:")) { tKjor = Integer.parseInt(a.substring(3)); pref.edit().putInt("tKjor", tKjor).apply(); return; }
+        if (a.equals("TSETT")) { timerSett(); return; }
+        if (a.equals("TAVBRYT")) { timerSerie(":CANCEL", "Avbryter timer ..."); return; }
+        if (a.equals("TSJEKK")) { tSpurt = 0; timerSjekk(); return; }
         if (a.equals("FINN")) { r4T = 0; send("WIFI", false); settMelding("Leter etter R4 ..."); return; }
         send(a, true);
         if (a.startsWith("DIESEL:")) settMelding("Sendt til Kinavarmeren via R4 (Bluetooth tar 20\u2013100 s)");
+    }
+
+    int minTilStart() {
+        Calendar k = Calendar.getInstance();
+        int naa = k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE);
+        int m = tStart - naa;
+        if (m <= 0) m += 1440;
+        return m;
+    }
+
+    List<String> timerListe() {
+        List<String> l = new ArrayList<>();
+        if (tVarmer.equals("BEGGE")) { l.add("DIESEL"); l.add("WEBASTO"); } else l.add(tVarmer);
+        return l;
+    }
+
+    // sender kommandoene med litt mellomrom (Bluetooth taaler bare en om gangen)
+    void timerSerie(String hale, String txt) {
+        settMelding(txt);
+        List<String> l = timerListe();
+        for (int i = 0; i < l.size(); i++) {
+            final String k = l.get(i) + hale;
+            ui.postDelayed(new Runnable() { public void run() { send(k, false); } }, i * 900L);
+        }
+        ui.postDelayed(new Runnable() { public void run() { tSpurt = 0; timerSjekk(); } }, l.size() * 900L + 2500L);
+    }
+
+    void timerSett() {
+        timerSerie(":TIMER=" + minTilStart() + "," + tKjor, "Setter timer: start kl. " + klokke(tStart) + ", " + tKjor + " min");
+    }
+
+    void timerSjekk() {
+        long n = System.currentTimeMillis();
+        if (n - tSpurt < 20000) return;
+        tSpurt = n;
+        send("DIESEL:INFO", false);
+        ui.postDelayed(new Runnable() { public void run() { send("WEBASTO:STATUS", false); } }, 900);
+    }
+
+    static String klokke(int min) { min = ((min % 1440) + 1440) % 1440; return String.format(Locale.US, "%02d:%02d", min / 60, min % 60); }
+
+    static String klokkeOm(long fra, long min) {
+        Calendar k = Calendar.getInstance(); k.setTimeInMillis(fra + min * 60000L);
+        Calendar i = Calendar.getInstance();
+        String d = k.get(Calendar.DAY_OF_YEAR) != i.get(Calendar.DAY_OF_YEAR) ? "i morgen " : "";
+        return d + "kl. " + String.format(Locale.US, "%02d:%02d", k.get(Calendar.HOUR_OF_DAY), k.get(Calendar.MINUTE));
+    }
+
+    static final Pattern P_TSTART = Pattern.compile("(?i)start(?:er)? om (\\d+) min, kjoretid (\\d+)");
+    static final Pattern P_TSTOPP = Pattern.compile("(?i)stopper(?: automatisk)? om (\\d+) min");
+
+    // gjoer R4-teksten om til klokkeslett
+    static String timerTolk(String x, long t) {
+        if (x == null || x.isEmpty() || t == 0) return "ikke sjekket enn\u00e5";
+        Matcher m = P_TSTART.matcher(x);
+        if (m.find()) return "starter " + klokkeOm(t, Long.parseLong(m.group(1))) + ", g\u00e5r i " + m.group(2) + " min";
+        m = P_TSTOPP.matcher(x);
+        if (m.find()) return "G\u00c5R \u2013 stopper " + klokkeOm(t, Long.parseLong(m.group(1)));
+        String l = x.toLowerCase(Locale.ROOT);
+        if (l.contains("ingen timer")) return "ingen timer";
+        if (l.contains("avbrutt") || l.contains("cancel")) return "timer avbrutt";
+        if (l.contains("ferdig")) return "ferdig, varmeren er stoppet";
+        return forkort(x.replace("DIESEL TIMER:", "").replace("WEBASTO:", "").replace("DIESEL:", "").trim(), 60);
     }
 
     // ---------- tekst og tall ----------
@@ -1044,7 +1188,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (side >= 7 && web.canGoBack()) web.goBack();
+        if (side >= 8 && web.canGoBack()) web.goBack();
         else visSide(0);
     }
 
