@@ -75,7 +75,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "2.1";
+    static final String VERSJON = "2.2";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023;
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "LIVE", "KJ\u00d8R", "TUR", "VARMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
@@ -561,6 +561,12 @@ public class MainActivity extends Activity {
                 gear = o.optString("gear", ""); ghost = o.optString("ghost", "");
                 JSONObject tu = o.optJSONObject("tur");
                 if (tu != null) { turSkift = jd(tu, "skift"); turTopp = jd(tu, "topp"); turBoost = jd(tu, "boost"); turRo = jd(tu, "ro"); turKjort = jd(tu, "kjort"); }
+                JSONObject km = o.optJSONObject("km");   // 2.2: tripp og km-teller via Node-RED (samme som TUR-siden paa PC-en)
+                if (km != null && (kmT == 0 || System.currentTimeMillis() - kmT > 30000)) {
+                    double kt = jd(km, "tripp"), ko = jd(km, "odo");
+                    if (!Double.isNaN(kt)) tripp = kt;
+                    if (!Double.isNaN(ko)) odo = ko;
+                }
                 JSONObject ta = o.optJSONObject("tank");
                 if (ta != null) { tankL = jd(ta, "l"); tankPct = jd(ta, "pct"); tankRekk = jd(ta, "km"); }
                 JSONObject ds = o.optJSONObject("dagstat");
