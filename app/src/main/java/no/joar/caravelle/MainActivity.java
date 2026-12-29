@@ -27,6 +27,9 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -47,6 +50,8 @@ import android.widget.LinearLayout;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.BufferedInputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -75,10 +80,12 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "2.4";
+    static final String VERSJON = "3.0";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023;
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
-    static final String[] SIDER = { "LIVE", "KJ\u00d8R", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
+    static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
+    static int sideNr(String n) { for (int i = 0; i < SIDER.length; i++) if (SIDER[i].equals(n)) return i; return 0; }
+    static boolean erNett(int s) { return s >= 0 && s < SIDER.length && (SIDER[s].equals("PC") || SIDER[s].equals("R4")); }
 
     final Handler ui = new Handler(Looper.getMainLooper());
     SharedPreferences pref;
@@ -137,7 +144,9 @@ public class MainActivity extends Activity {
         r4Ip = pref.getString("r4", null);
         pcIp = pref.getString("pc", null);
         side = pref.getInt("side", 0);
-        if (pref.getInt("sideVer", 0) < 24) { side = 0; pref.edit().putInt("sideVer", 24).apply(); }
+        if (pref.getInt("sideVer", 0) < 30) { side = 0; pref.edit().putInt("sideVer", 30).apply(); }
+        if (side < 0 || side >= SIDER.length) side = 0;
+        ovLast();
         tVarmer = pref.getString("tVarmer", "DIESEL"); tKjor = pref.getInt("tKjor", 30); tStart = pref.getInt("tStart", 7 * 60);
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -157,8 +166,8 @@ public class MainActivity extends Activity {
 
     void bygg() {
         LinearLayout rot = new LinearLayout(this);
-        rot.setOrientation(LinearLayout.VERTICAL);
-        rot.setBackgroundColor(Color.rgb(3, 9, 15));
+        rot.setOrientation(LinearLayout.HORIZONTAL);   // 3.0: menyen som en stripe til venstre
+        rot.setBackgroundColor(Color.BLACK);
         FrameLayout midt = new FrameLayout(this);
         tavle = new Tavle(this);
         web = new WebView(this);
@@ -173,26 +182,31 @@ public class MainActivity extends Activity {
         midt.addView(tavle, new FrameLayout.LayoutParams(-1, -1));
         midt.addView(web, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout bunn = new LinearLayout(this);
-        bunn.setOrientation(LinearLayout.HORIZONTAL);
-        bunn.setBackgroundColor(Color.rgb(8, 20, 32));
+        bunn.setOrientation(LinearLayout.VERTICAL);
+        bunn.setBackgroundColor(Color.BLACK);
+        bunn.setPadding(0, dp(4), 0, dp(4));
         for (int i = 0; i < SIDER.length; i++) {
             final int nr = i;
             Button k = new Button(this);
             k.setText(SIDER[i]);
             k.setAllCaps(false);
-            k.setTextSize(15);
-            k.setTypeface(Typeface.DEFAULT_BOLD);
-            k.setTextColor(Color.WHITE);
+            k.setTextSize(14);
+            k.setTypeface(TFB);
+            k.setTextColor(Color.rgb(140, 140, 140));
+            k.setLetterSpacing(0.08f);
             k.setPadding(0, 0, 0, 0);
             k.setOnClickListener(new View.OnClickListener() { public void onClick(View x) { visSide(nr); } });
-            if (i == 9) k.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View x) { skrivIp(); return true; } });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
-            lp.setMargins(3, 3, 3, 3);
+            if (SIDER[i].equals("R4")) k.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View x) { skrivIp(); return true; } });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, 0, 1f);
+            lp.setMargins(0, 1, 0, 1);
             bunn.addView(k, lp);
             nav.add(k);
         }
-        rot.addView(midt, new LinearLayout.LayoutParams(-1, 0, 1f));
-        rot.addView(bunn, new LinearLayout.LayoutParams(-1, dp(56)));
+        View strek = new View(this);
+        strek.setBackgroundColor(Color.rgb(28, 28, 28));
+        rot.addView(bunn, new LinearLayout.LayoutParams(dp(92), -1));
+        rot.addView(strek, new LinearLayout.LayoutParams(dp(1), -1));
+        rot.addView(midt, new LinearLayout.LayoutParams(0, -1, 1f));
         setContentView(rot);
     }
 
@@ -200,20 +214,23 @@ public class MainActivity extends Activity {
 
     void visSide(int s) {
         side = s;
-        if (s == 4) timerSjekk();
+        if (SIDER[s].equals("TIMER")) timerSjekk();
         pref.edit().putInt("side", s).apply();
-        for (int i = 0; i < nav.size(); i++) nav.get(i).setBackgroundColor(i == s ? Color.rgb(30, 110, 170) : Color.rgb(22, 40, 56));
-        boolean nett = s >= 8;
+        for (int i = 0; i < nav.size(); i++) {
+            nav.get(i).setBackgroundColor(i == s ? Color.rgb(26, 15, 5) : Color.BLACK);
+            nav.get(i).setTextColor(i == s ? ORANSJE : Color.rgb(140, 140, 140));
+        }
+        boolean nett = erNett(s);
         web.setVisibility(nett ? View.VISIBLE : View.GONE);
         tavle.setVisibility(nett ? View.GONE : View.VISIBLE);
         if (nett) {
             String url = null;
-            if (s == 8 && pcIp != null) url = "http://" + pcIp + PC_SIDE;
-            if (s == 9 && r4Ip != null) url = "http://" + r4Ip + "/";
+            if (SIDER[s].equals("PC") && pcIp != null) url = "http://" + pcIp + PC_SIDE;
+            if (SIDER[s].equals("R4") && r4Ip != null) url = "http://" + r4Ip + "/";
             if (url == null) {
                 webUrl = "";
-                web.loadData("<html><body style='background:#03090f;color:#cde;font-family:sans-serif;padding:30px;font-size:20px'>"
-                        + (s == 8 ? "Fant ikke PC-en. Den sender hjerteslag naar Node-RED kjorer." : "Leter etter R4 ... Hold inne R4-knappen for aa skrive adressen selv.")
+                web.loadData("<html><body style='background:#000;color:#ddd;font-family:sans-serif;padding:30px;font-size:20px'>"
+                        + (SIDER[s].equals("PC") ? "Fant ikke PC-en. Den sender hjerteslag naar Node-RED kjorer." : "Leter etter R4 ... Hold inne R4-knappen for aa skrive adressen selv.")
                         + "</body></html>", "text/html", "utf-8");
             } else if (!url.equals(webUrl)) { webUrl = url; web.loadUrl(url); }
         }
@@ -222,7 +239,8 @@ public class MainActivity extends Activity {
 
     final Runnable tikk = new Runnable() {
         public void run() {
-            if (side < 8) tavle.invalidate();
+            ovTikk();
+            if (!erNett(side)) tavle.invalidate();
             ui.postDelayed(this, 150);
         }
     };
@@ -234,7 +252,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("R4-kortets adresse").setView(e)
                 .setPositiveButton("OK", (d, w) -> {
                     String ip = e.getText().toString().trim();
-                    if (ip.length() > 6) { settR4(ip); webUrl = ""; visSide(9); }
+                    if (ip.length() > 6) { settR4(ip); webUrl = ""; visSide(sideNr("R4")); }
                 })
                 .setNegativeButton("Avbryt", null).show();
     }
@@ -270,9 +288,13 @@ public class MainActivity extends Activity {
             ba = bm == null ? null : bm.getAdapter();
         } catch (Exception e) { ba = null; }
         if (ba == null) { bleTxt = "radioen har ikke Bluetooth LE"; return; }
-        if (Build.VERSION.SDK_INT >= 23 && !bleLov()) {
+        if (Build.VERSION.SDK_INT >= 23 && (!bleLov() || !lovPos())) {
             bleTxt = "venter paa tillatelse";
-            try { requestPermissions(bleTillatelser(), 77); } catch (Exception ignored) { }
+            try {
+                String[] bt = bleTillatelser(); String[] alle = java.util.Arrays.copyOf(bt, bt.length + 1);
+                alle[bt.length] = "android.permission.ACCESS_FINE_LOCATION";
+                requestPermissions(alle, 77);
+            } catch (Exception ignored) { }
         }
         startTraad(new Runnable() { public void run() { bleLeter(); } });
     }
@@ -405,6 +427,175 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int kode, String[] tl, int[] svar) {
         if (kode == 77) bleTxt = bleLov() ? "tillatelse gitt" : "tillatelse avslaatt";
+    }
+
+    // ---------- 3.0: oevelseskjoering, GPS og fartsgrenser ----------
+    int ovGrense = 0, ovAutoGrense = 0, ovVeiNr = -1, ovManVei = -2;
+    boolean ovAuto = true, ovGps = false;
+    String ovVei = "";
+    int ovMyke = 0, ovStarter = 0, ovHard = 0;
+    double ovDagSek = 0, ovDagKm = 0, ovOktSek = 0;
+    String ovDato = "";
+    long ovSistT = 0, ovStoppT = 0, ovLagretT = 0, ovHardT = 0;
+    boolean ovIStart = false; double ovMaksAks = 0;
+    final double[] ovHist = new double[8]; final long[] ovHistT = new long[8]; int ovHistPos = 0;
+    final Fartsgrenser ovFg = new Fartsgrenser();
+    LocationManager lm; boolean gpsPaa = false; long gpsForsok = 0;
+    int ovKandidat = 0, ovKandAnt = 0;
+
+    static String idag() { Calendar k = Calendar.getInstance(); return k.get(Calendar.YEAR) + "-" + k.get(Calendar.DAY_OF_YEAR); }
+    void ovLast() {
+        ovDato = pref.getString("ovDato", "");
+        if (ovDato.equals(idag())) { ovDagSek = pref.getFloat("ovDagSek", 0); ovDagKm = pref.getFloat("ovDagKm", 0); }
+        else { ovDato = idag(); ovDagSek = 0; ovDagKm = 0; }
+        ovMyke = pref.getInt("ovMyke", 0); ovStarter = pref.getInt("ovStarter", 0); ovHard = pref.getInt("ovHard", 0); ovOktSek = pref.getFloat("ovOktSek", 0);
+        startTraad(new Runnable() { public void run() { ovFg.last(MainActivity.this); } });
+    }
+    void ovLagre() {
+        pref.edit().putString("ovDato", ovDato).putFloat("ovDagSek", (float) ovDagSek).putFloat("ovDagKm", (float) ovDagKm)
+                .putInt("ovMyke", ovMyke).putInt("ovStarter", ovStarter).putInt("ovHard", ovHard).putFloat("ovOktSek", (float) ovOktSek).apply();
+    }
+    double fartNaa() {
+        long n = System.currentTimeMillis();
+        if (stromT != 0 && n - stromT < 3000) return v;
+        if (kmT != 0 && n - kmT < 5000) return fartR4;
+        return Double.NaN;
+    }
+    // kjoeres hvert 150 ms: teller tid, km, myke starter og harde bremsinger
+    void ovTikk() {
+        long n = System.currentTimeMillis();
+        if (!idag().equals(ovDato)) { ovDato = idag(); ovDagSek = 0; ovDagKm = 0; }
+        if (gpsForsok == 0 || (!gpsPaa && n - gpsForsok > 10000)) { gpsForsok = n; gpsStart(); }
+        double f = fartNaa();
+        if (ovSistT == 0) ovSistT = n;
+        double dt = (n - ovSistT) / 1000.0; ovSistT = n;
+        if (dt <= 0 || dt > 2 || Double.isNaN(f)) return;
+        if (f > 3) { ovDagSek += dt; ovOktSek += dt; ovDagKm += f * dt / 3600.0; }
+        if (n - ovHistT[(ovHistPos + 7) % 8] >= 250) { ovHist[ovHistPos] = f; ovHistT[ovHistPos] = n; ovHistPos = (ovHistPos + 1) % 8; }
+        // fart for ca. 1 s siden
+        int j = (ovHistPos + 4) % 8; double f1 = ovHist[j]; long t1 = ovHistT[j];
+        if (t1 != 0 && n - t1 > 700 && n - t1 < 1600) {
+            double aks = (f - f1) / ((n - t1) / 1000.0);   // km/t per sekund
+            if (aks < -12 && f1 > 15 && n - ovHardT > 4000) { ovHard++; ovHardT = n; ovLagre(); }
+            if (ovIStart && aks > ovMaksAks) ovMaksAks = aks;
+        }
+        if (f < 2) { if (ovStoppT == 0) ovStoppT = n; if (n - ovStoppT > 2000) { ovIStart = true; ovMaksAks = 0; } }
+        else ovStoppT = 0;
+        if (ovIStart && f > 20) { ovIStart = false; ovStarter++; if (ovMaksAks < 8) ovMyke++; ovLagre(); }
+        if (n - ovLagretT > 30000) { ovLagretT = n; ovLagre(); }
+    }
+
+    boolean lovPos() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        return checkSelfPermission("android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED;
+    }
+    @SuppressWarnings("MissingPermission")
+    void gpsStart() {
+        if (gpsPaa || !lovPos()) return;
+        try {
+            lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return;
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsLytter, Looper.getMainLooper());
+            gpsPaa = true;
+        } catch (Exception e) { gpsPaa = false; }
+    }
+    final LocationListener gpsLytter = new LocationListener() {
+        @Override public void onLocationChanged(Location l) {
+            ovGps = true;
+            if (!ovFg.klar) return;
+            float br = (l.hasBearing() && l.hasSpeed() && l.getSpeed() > 3) ? l.getBearing() : -1;
+            int w = ovFg.finn(l.getLatitude(), l.getLongitude(), br);
+            if (w < 0) { ovAutoGrense = 0; ovVeiNr = -1; return; }
+            int g = ovFg.fart[w];
+            // to like treff paa rad foer grensa byttes, saa den ikke hopper i kryss
+            if (g == ovKandidat) ovKandAnt++; else { ovKandidat = g; ovKandAnt = 1; }
+            if (ovKandAnt < 2 && ovAutoGrense != 0) return;
+            ovAutoGrense = g; ovVeiNr = w; ovVei = ovFg.navnFor(w);
+            if (!ovAuto && ovManVei != w && g != ovGrense) ovAuto = true;   // ny vei med ny grense: tilbake til AUTO
+            if (ovAuto) ovGrense = g;
+        }
+        @Override public void onStatusChanged(String p, int st, Bundle b) { }
+        @Override public void onProviderEnabled(String p) { }
+        @Override public void onProviderDisabled(String p) { }
+    };
+
+    // Fartsgrenser fra OpenStreetMap, lagt inn i appen ved bygging (Oslo, Romerike og Ostfold)
+    static class Fartsgrenser {
+        volatile boolean klar = false; volatile String feil = "";
+        int[] start, navnNr, lat, lon; byte[] fart; String[] navn;
+        int[] celleStart, celleSeg; int celler;
+        static final int LA0 = 5850, LO0 = 500, NLA = 200, NLO = 110;   // celler paa 0,01 grad bredde x 0,02 grad lengde
+
+        void last(Context ctx) {
+            try (DataInputStream in = new DataInputStream(new BufferedInputStream(ctx.getAssets().open("fartsgrenser.bin"), 65536))) {
+                byte[] m = new byte[4]; in.readFully(m);
+                if (m[0] != 'C' || m[1] != 'V' || m[2] != 'F' || m[3] != '1') { feil = "feil i kartfila"; return; }
+                int nn = in.readInt(); navn = new String[nn];
+                for (int i = 0; i < nn; i++) navn[i] = in.readUTF();
+                int nw = in.readInt();
+                fart = new byte[nw]; navnNr = new int[nw]; start = new int[nw + 1];
+                int[] ant = new int[nw]; int tot = 0;
+                for (int i = 0; i < nw; i++) { fart[i] = in.readByte(); navnNr[i] = in.readInt(); ant[i] = in.readInt(); start[i] = tot; tot += ant[i]; }
+                start[nw] = tot;
+                lat = new int[tot]; lon = new int[tot];
+                for (int i = 0; i < tot; i++) { lat[i] = in.readInt(); lon[i] = in.readInt(); }
+                // rutenett: hvert veistykke (punkt i til i+1) i alle celler det kan ligge i
+                celler = NLA * NLO;
+                int[] cnt = new int[celler + 1];
+                for (int pass = 0; pass < 2; pass++) {
+                    int[] pos = pass == 1 ? cnt.clone() : null;
+                    for (int w = 0; w < nw; w++) for (int i = start[w]; i < start[w + 1] - 1; i++) {
+                        int a0 = cLa(Math.min(lat[i], lat[i + 1])), a1 = cLa(Math.max(lat[i], lat[i + 1]));
+                        int o0 = cLo(Math.min(lon[i], lon[i + 1])), o1 = cLo(Math.max(lon[i], lon[i + 1]));
+                        for (int a = Math.max(0, a0); a <= Math.min(NLA - 1, a1); a++) for (int o = Math.max(0, o0); o <= Math.min(NLO - 1, o1); o++) {
+                            int c = a * NLO + o;
+                            if (pass == 0) cnt[c + 1]++; else celleSeg[pos[c]++] = i;
+                        }
+                    }
+                    if (pass == 0) { for (int c = 0; c < celler; c++) cnt[c + 1] += cnt[c]; celleSeg = new int[cnt[celler]]; }
+                }
+                celleStart = cnt;
+                klar = true;
+            } catch (java.io.FileNotFoundException e) { feil = "ingen kartdata i appen \u2013 velg grense for h\u00e5nd"; }
+            catch (Exception e) { feil = "kunne ikke lese kartet"; }
+        }
+        static int cLa(int la) { return la / 10000 - LA0; }
+        static int cLo(int lo) { return lo / 20000 - LO0; }
+        int veiFor(int punkt) {   // binaersok: hvilken vei punktet tilhoerer
+            int lo = 0, hi = start.length - 2;
+            while (lo < hi) { int m = (lo + hi + 1) >>> 1; if (start[m] <= punkt) lo = m; else hi = m - 1; }
+            return lo;
+        }
+        String navnFor(int w) { int n = navnNr[w]; return n >= 0 && n < navn.length ? navn[n] : ""; }
+        // naermeste vei innen 30 m (retning teller med naar vi kjoerer)
+        int finn(double la, double lo, float br) {
+            if (!klar) return -1;
+            int a = (int) Math.floor(la * 100) - LA0, o = (int) Math.floor(lo * 50) - LO0;
+            double kx = Math.cos(Math.toRadians(la)) * 111320.0, ky = 110540.0;
+            double best = 30; int bestW = -1;
+            for (int da = -1; da <= 1; da++) for (int dob = -1; dob <= 1; dob++) {
+                int aa = a + da, oo = o + dob;
+                if (aa < 0 || aa >= NLA || oo < 0 || oo >= NLO) continue;
+                int c = aa * NLO + oo;
+                for (int k = celleStart[c]; k < celleStart[c + 1]; k++) {
+                    int i = celleSeg[k];
+                    double x1 = (lon[i] / 1e6 - lo) * kx, y1 = (lat[i] / 1e6 - la) * ky;
+                    double x2 = (lon[i + 1] / 1e6 - lo) * kx, y2 = (lat[i + 1] / 1e6 - la) * ky;
+                    double dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy;
+                    double t = l2 > 0 ? Math.max(0, Math.min(1, -(x1 * dx + y1 * dy) / l2)) : 0;
+                    double px = x1 + t * dx, py = y1 + t * dy;
+                    double d = Math.sqrt(px * px + py * py);
+                    if (br >= 0 && l2 > 4) {
+                        double sb = Math.toDegrees(Math.atan2(dx, dy));
+                        double diff = Math.abs(((sb - br) % 180 + 180) % 180);
+                        if (diff > 90) diff = 180 - diff;
+                        if (diff > 40) d += 20;
+                    }
+                    if (d < best) { best = d; bestW = i; }
+                }
+            }
+            return bestW < 0 ? -1 : veiFor(bestW);
+        }
     }
 
     // ---------- nettverk ----------
@@ -607,10 +798,12 @@ public class MainActivity extends Activity {
     }
 
     // ---------- tegning ----------
-    static final int BG = Color.rgb(3, 9, 15), KORT = Color.rgb(9, 24, 38), KANT = Color.rgb(38, 88, 120),
-            TEKST = Color.rgb(230, 244, 255), DEMP = Color.rgb(140, 176, 196), BLAA = Color.rgb(47, 150, 230),
-            GRONN = Color.rgb(60, 210, 120), GUL = Color.rgb(255, 196, 60), ORANSJE = Color.rgb(255, 140, 50),
-            ROED = Color.rgb(255, 50, 60), GULL = Color.rgb(255, 210, 122);
+    // 3.0: svart, hvite tall og oransje detaljer - i stil med Himalayan 450
+    static final int BG = Color.BLACK, KORT = Color.rgb(11, 11, 11), KANT = Color.rgb(42, 42, 42),
+            TEKST = Color.rgb(244, 244, 244), DEMP = Color.rgb(166, 166, 166), BLAA = Color.rgb(90, 169, 255),
+            GRONN = Color.rgb(61, 220, 132), GUL = Color.rgb(255, 181, 107), ORANSJE = Color.rgb(255, 138, 31),
+            ROED = Color.rgb(255, 82, 70), GULL = Color.rgb(255, 138, 31), NOYTRAL = Color.rgb(70, 70, 70);
+    static final Typeface TF = Typeface.create("sans-serif-condensed", Typeface.NORMAL), TFB = Typeface.create("sans-serif-condensed", Typeface.BOLD);
 
     class Knapp { RectF r; String a; Knapp(RectF r, String a) { this.r = r; this.a = a; } }
 
@@ -641,19 +834,20 @@ public class MainActivity extends Activity {
             knapper.clear();
             c.drawColor(BG);
             synchronized (laas) {
-                switch (side) {
-                    case 0: live(c); break;
-                    case 1: kjor(c); break;
-                    case 2: tur(c); break;
-                    case 3: varmer(c); break;
-                    case 4: timer(c); break;
-                    case 5: bil(c); break;
-                    case 6: graf(c); break;
+                switch (SIDER[side]) {
+                    case "LIVE": live(c); break;
+                    case "KJ\u00d8R": kjor(c); break;
+                    case "\u00d8VELSE": ovelse(c); break;
+                    case "TUR": tur(c); break;
+                    case "VARMER": varmer(c); break;
+                    case "TIMER": timer(c); break;
+                    case "BIL": bil(c); break;
+                    case "GRAF": graf(c); break;
                     default: status(c);
                 }
                 long n = System.currentTimeMillis();
                 if (!melding.isEmpty() && n - meldingT < 5000) {
-                    p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(230, 10, 40, 60));
+                    p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(235, 26, 26, 26));
                     RectF r = new RectF(W * 0.2f, H - 46 * s, W * 0.8f, H - 8 * s);
                     c.drawRoundRect(r, 10 * s, 10 * s, p);
                     tekst(c, melding, W / 2, H - 21 * s, 18, TEKST, Paint.Align.CENTER, false);
@@ -667,7 +861,7 @@ public class MainActivity extends Activity {
             p.setColor(farge);
             p.setTextSize(st * s);
             p.setTextAlign(al);
-            p.setTypeface(fet ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            p.setTypeface(fet ? TFB : TF);
             c.drawText(t, x, y, p);
         }
 
@@ -685,7 +879,7 @@ public class MainActivity extends Activity {
             float stor = Math.min(h * 0.42f / s, r.width() * 0.22f / s);
             tekst(c, lab, r.left + 10 * s, r.top + 18 * s, 12, DEMP, Paint.Align.LEFT, true);
             tekst(c, verdi, r.left + 10 * s, r.top + 18 * s + stor * s * 1.0f, stor, farge, Paint.Align.LEFT, true);
-            p.setTextSize(stor * s); p.setTypeface(Typeface.DEFAULT_BOLD);
+            p.setTextSize(stor * s); p.setTypeface(TFB);
             float bv = p.measureText(verdi);
             tekst(c, enhet, r.left + 14 * s + bv, r.top + 18 * s + stor * s, 13, DEMP, Paint.Align.LEFT, false);
             if (sub != null) tekst(c, sub, r.left + 10 * s, r.bottom - 8 * s, 12, DEMP, Paint.Align.LEFT, false);
@@ -693,11 +887,12 @@ public class MainActivity extends Activity {
         }
 
         void knapp(Canvas c, RectF r, String t, int farge, String handl) {
+            if (farge == BLAA) farge = NOYTRAL;
             boolean hit = handl.equals(trykket) && System.currentTimeMillis() - trykketT < 700;
             p.setStyle(Paint.Style.FILL);
-            p.setColor(hit ? farge : Color.argb(255, Color.red(farge) / 4, Color.green(farge) / 4, Color.blue(farge) / 4));
+            p.setColor(hit ? farge : Color.argb(255, Color.red(farge) / 7, Color.green(farge) / 7, Color.blue(farge) / 7));
             c.drawRoundRect(r, 14 * s, 14 * s, p);
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f * s); p.setColor(hit ? Color.WHITE : farge);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.6f * s); p.setColor(hit ? Color.WHITE : farge);
             c.drawRoundRect(r, 14 * s, 14 * s, p);
             float st = Math.min(22, r.height() / s * 0.4f);
             tekst(c, t, r.centerX(), r.centerY() + st * s * 0.35f, st, hit ? Color.BLACK : TEKST, Paint.Align.CENTER, true);
@@ -710,14 +905,14 @@ public class MainActivity extends Activity {
             RectF o = new RectF(cx - r, cy - r, cx + r, cy + r);
             p.setStyle(Paint.Style.FILL); p.setColor(KORT); c.drawCircle(cx, cy, r * 1.06f, p);
             p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeWidth(r * 0.09f); p.setColor(Color.rgb(20, 48, 70)); c.drawArc(o, 135, 270, false, p);
+            p.setStrokeWidth(r * 0.09f); p.setColor(Color.rgb(27, 27, 27)); c.drawArc(o, 135, 270, false, p);
             if (rodFra < max) {
                 float a0 = (float) ((rodFra - min) / (max - min) * 270);
                 p.setColor(Color.argb(150, 255, 40, 50)); c.drawArc(o, 135 + a0, 270 - a0, false, p);
             }
             if (!Double.isNaN(val)) {
                 double k = Math.max(0, Math.min(1, (val - min) / (max - min)));
-                int farge = k < 0.5 ? BLAA : (k < 0.72 ? GRONN : (k < 0.88 ? GUL : ROED));
+                int farge = k < 0.85 ? ORANSJE : ROED;
                 p.setColor(farge); p.setStrokeWidth(r * 0.09f);
                 c.drawArc(o, 135, (float) (k * 270), false, p);
                 double ang = Math.toRadians(135 + k * 270);
@@ -726,7 +921,7 @@ public class MainActivity extends Activity {
                         cx + (float) Math.cos(ang) * r * 0.86f, cy + (float) Math.sin(ang) * r * 0.86f, p);
             }
             p.setStrokeCap(Paint.Cap.BUTT);
-            p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(30, 40, 50)); c.drawCircle(cx, cy, r * 0.08f, p);
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(40, 40, 40)); c.drawCircle(cx, cy, r * 0.08f, p);
             float ts = r / s;
             tekst(c, tittel, cx, cy - r * 0.38f, ts * 0.13f, DEMP, Paint.Align.CENTER, true);
             tekst(c, fmt(val, des), cx, cy + r * 0.42f, ts * 0.3f, TEKST, Paint.Align.CENTER, true);
@@ -761,39 +956,189 @@ public class MainActivity extends Activity {
             }
         }
 
-        // ----- KJOER (stor fart og gir) -----
+        // ----- KJOER (3.0: stor rund fartsmaaler, gir under, fliser paa sidene) -----
+        void topplinje(Canvas c, String midt) {
+            Calendar k = Calendar.getInstance();
+            tekst(c, String.format(Locale.US, "%02d:%02d", k.get(Calendar.HOUR_OF_DAY), k.get(Calendar.MINUTE)), 22 * s, 30 * s, 24, TEKST, Paint.Align.LEFT, true);
+            if (midt != null) tekst(c, midt, W / 2, 28 * s, 14, ORANSJE, Paint.Align.CENTER, true);
+            float x = W - 22 * s;
+            String u = Double.isNaN(ute) ? "" : "ute " + fmt(ute, 0) + "\u00b0";
+            if (!u.isEmpty()) { tekst(c, u, x, 28 * s, 15, DEMP, Paint.Align.RIGHT, false); p.setTextSize(15 * s); x -= p.measureText(u) + 22 * s; }
+            String[] nv = { "PC", "BLUETOOTH", "R4" };
+            boolean[] ok = { fersk(stromT, 5000) || fersk(pcT, 30000), bleKlar, fersk(r4T, 30000) };
+            int[] fa = { GRONN, BLAA, GRONN };
+            for (int i = 0; i < 3; i++) {
+                p.setTypeface(TF); p.setTextSize(14 * s);
+                float w = p.measureText(nv[i]);
+                tekst(c, nv[i], x, 28 * s, 14, DEMP, Paint.Align.RIGHT, false);
+                p.setStyle(Paint.Style.FILL); p.setColor(ok[i] ? fa[i] : Color.rgb(90, 40, 36));
+                c.drawCircle(x - w - 9 * s, 23 * s, 4 * s, p);
+                x -= w + 30 * s;
+            }
+            p.setColor(Color.rgb(28, 28, 28)); c.drawRect(0, 44 * s, W, 45 * s, p);
+        }
+
+        void flis3(Canvas c, RectF r, String lab, String val, String enh, String sub, double bar, int barFarge) {
+            kort(c, r, KANT);
+            tekst(c, lab, r.left + 18 * s, r.top + 24 * s, 13, DEMP, Paint.Align.LEFT, true);
+            float st = Math.min(52, r.height() / s * 0.42f);
+            tekst(c, val, r.left + 18 * s, r.top + 26 * s + st * s * 0.92f, st, TEKST, Paint.Align.LEFT, true);
+            p.setTextSize(st * s); p.setTypeface(TFB);
+            tekst(c, enh, r.left + 22 * s + p.measureText(val), r.top + 26 * s + st * s * 0.92f, 17, DEMP, Paint.Align.LEFT, false);
+            if (!Double.isNaN(bar)) {
+                float y = r.bottom - 16 * s;
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(30, 30, 30));
+                c.drawRoundRect(new RectF(r.left + 18 * s, y, r.right - 18 * s, y + 6 * s), 3 * s, 3 * s, p);
+                p.setColor(barFarge);
+                c.drawRoundRect(new RectF(r.left + 18 * s, y, r.left + 18 * s + (float) Math.max(0, Math.min(1, bar)) * (r.width() - 36 * s), y + 6 * s), 3 * s, 3 * s, p);
+            } else if (sub != null) tekst(c, sub, r.left + 18 * s, r.bottom - 12 * s, 15, DEMP, Paint.Align.LEFT, false);
+        }
+
         void kjor(Canvas c) {
-            float vw = W * 0.62f;
-            kort(c, new RectF(10 * s, 10 * s, vw, H * 0.62f), KANT);
-            tekst(c, "FART", 26 * s, 36 * s, 14, DEMP, Paint.Align.LEFT, true);
-            tekst(c, fmt(fart(), 0), vw / 2, H * 0.48f, Math.min(H * 0.38f, vw * 0.3f) / s, TEKST, Paint.Align.CENTER, true);
-            tekst(c, "km/t", vw / 2, H * 0.58f, 18, DEMP, Paint.Align.CENTER, false);
-            RectF gr = new RectF(vw + 10 * s, 10 * s, W - 10 * s, H * 0.62f);
-            kort(c, gr, KANT);
-            tekst(c, "GIR", gr.left + 16 * s, 36 * s, 14, DEMP, Paint.Align.LEFT, true);
-            tekst(c, gear.isEmpty() ? "\u2013" : gear, gr.centerX(), gr.top + gr.height() * 0.72f, gr.height() * 0.6f / s, TEKST, Paint.Align.CENTER, true);
-            if (!ghost.isEmpty()) tekst(c, "\u2192 " + ghost, gr.right - 16 * s, gr.top + 40 * s, 30, GUL, Paint.Align.RIGHT, true);
-            float y = H * 0.62f + 10 * s, rh = 26 * s;
-            stolpe(c, new RectF(10 * s, y, W - 10 * s, y + rh), "TURTALL", turtall(), 0, 5000, 3000, 0, "o/min");
-            stolpe(c, new RectF(10 * s, y + rh + 8 * s, W - 10 * s, y + 2 * rh + 8 * s), "BOOST", boost, -0.7, 1.5, 1.2, 2, "bar");
-            float ty = y + 2 * rh + 18 * s, bw = (W - 50 * s) / 4f;
-            flis(c, new RectF(10 * s, ty, 10 * s + bw, H - 8 * s), "TRIPP", fmt(tripp, 1), "km", null, TEKST, null);
-            flis(c, new RectF(20 * s + bw, ty, 20 * s + 2 * bw, H - 8 * s), "REKKEVIDDE", fmt(tankRekk, 0), "km", null, TEKST, null);
-            flis(c, new RectF(30 * s + 2 * bw, ty, 30 * s + 3 * bw, H - 8 * s), "FORBRUK", fmt(lpm, 2), "l/mil", null, TEKST, null);
-            boolean glatt = !Double.isNaN(ute) && ute < 3;
-            flis(c, new RectF(40 * s + 3 * bw, ty, 40 * s + 4 * bw, H - 8 * s), "UTE", fmt(ute, 0), "\u00b0C", glatt ? "GLATT" : null, glatt ? Color.rgb(127, 216, 255) : TEKST, null);
+            topplinje(c, null);
+            float top = 56 * s, bunn = H - 12 * s;
+            float colW = Math.min(200 * s, W * 0.21f);
+            float hh = (bunn - top - 28 * s) / 3f;
+            String[] lab = { "TURBO", "EFFEKT", "FORBRUK" };
+            for (int i = 0; i < 3; i++) {
+                RectF r = new RectF(18 * s, top + i * (hh + 14 * s), 18 * s + colW, top + i * (hh + 14 * s) + hh);
+                if (i == 0) flis3(c, r, lab[i], fmt(boost, 2), " bar", null, Double.isNaN(boost) ? Double.NaN : boost / 2.0, boost >= 1.2 ? ROED : ORANSJE);
+                else if (i == 1) flis3(c, r, lab[i], fmt(hp, 0), " hk", Double.isNaN(nm) ? null : fmt(nm, 0) + " Nm", Double.NaN, 0);
+                else flis3(c, r, lab[i], fmt(lpm, 2), " l/mil", Double.isNaN(lpmSnitt) ? null : "snitt " + fmt(lpmSnitt, 2), Double.NaN, 0);
+            }
+            for (int i = 0; i < 3; i++) {
+                RectF r = new RectF(W - 18 * s - colW, top + i * (hh + 14 * s), W - 18 * s, top + i * (hh + 14 * s) + hh);
+                if (i == 0) flis3(c, r, "KJ\u00d8LEVANN", fmt(Double.isNaN(kv) ? vann : kv, 0), "\u00b0", null, Double.NaN, 0);
+                else if (i == 1) flis3(c, r, "TUR", fmt(tripp, 1), " km", Double.isNaN(dag) ? null : "i dag " + fmt(dag, 0) + " km", Double.NaN, 0);
+                else flis3(c, r, "REKKEVIDDE", fmt(tankRekk, 0), " km", Double.isNaN(tankL) ? null : fmt(tankL, 0) + " L igjen", Double.NaN, 0);
+            }
+            float l = 18 * s + colW + 16 * s, rr = W - 18 * s - colW - 16 * s;
+            float cx = (l + rr) / 2f, avail = Math.min(rr - l, bunn - top);
+            float rad = avail * 0.44f, cy = top + rad + 14 * s;
+            RectF o = new RectF(cx - rad, cy - rad, cx + rad, cy + rad);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeWidth(rad * 0.11f);
+            p.setColor(Color.rgb(27, 27, 27)); c.drawArc(o, 135, 270, false, p);
+            double rp = turtall();
+            if (!Double.isNaN(rp)) {
+                double k = Math.max(0, Math.min(1, rp / 5000.0));
+                p.setColor(rp >= 3000 ? ROED : ORANSJE); c.drawArc(o, 135, (float) (k * 270), false, p);
+            }
+            p.setStrokeCap(Paint.Cap.BUTT);
+            for (int i = 0; i <= 5; i++) {
+                double a = Math.toRadians(135 + i * 54);
+                tekst(c, "" + i, cx + (float) Math.cos(a) * rad * 0.8f, cy + (float) Math.sin(a) * rad * 0.8f + 6 * s, 16, Color.rgb(110, 110, 110), Paint.Align.CENTER, false);
+            }
+            tekst(c, "KM/T", cx, cy - rad * 0.42f, 15, DEMP, Paint.Align.CENTER, true);
+            tekst(c, fmt(fart(), 0), cx, cy + rad * 0.22f, rad * 0.62f / s, TEKST, Paint.Align.CENTER, true);
+            tekst(c, Double.isNaN(rp) ? "" : fmt(rp, 0) + " o/min", cx, cy + rad * 0.44f, 20, Color.rgb(181, 181, 181), Paint.Align.CENTER, false);
+            float gs = 64 * s, gy = Math.min(bunn - gs, cy + rad * 0.62f);
+            RectF gr = new RectF(cx - gs - 6 * s, gy, cx - 6 * s, gy + gs);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(ORANSJE);
+            c.drawRoundRect(gr, 16 * s, 16 * s, p);
+            tekst(c, gear.isEmpty() ? "\u2013" : gear, gr.centerX(), gr.centerY() + 15 * s, 42, ORANSJE, Paint.Align.CENTER, true);
+            tekst(c, "GIR", cx + 8 * s, gy + 24 * s, 15, DEMP, Paint.Align.LEFT, false);
+            tekst(c, ghost.isEmpty() ? "" : "\u2192 " + ghost + " n\u00e5", cx + 8 * s, gy + 48 * s, 20, TEKST, Paint.Align.LEFT, true);
+            if (!fersk(stromT, 3000)) tekst(c, "Ingen live-data fra PC-en", cx, top + 4 * s, 14, GUL, Paint.Align.CENTER, false);
         }
 
         void stolpe(Canvas c, RectF r, String lab, double val, double min, double max, double rod, int des, String enh) {
-            p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(16, 36, 52)); c.drawRoundRect(r, 8 * s, 8 * s, p);
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(26, 26, 26)); c.drawRoundRect(r, 8 * s, 8 * s, p);
             float x0 = r.left + 120 * s, x1 = r.right - 140 * s;
             if (!Double.isNaN(val)) {
                 double k = Math.max(0, Math.min(1, (val - min) / (max - min)));
-                p.setColor(val >= rod ? ROED : (k > 0.6 ? GUL : BLAA));
+                p.setColor(val >= rod ? ROED : ORANSJE);
                 c.drawRoundRect(new RectF(x0, r.top + 5 * s, x0 + (float) k * (x1 - x0), r.bottom - 5 * s), 5 * s, 5 * s, p);
             }
             tekst(c, lab, r.left + 10 * s, r.centerY() + 6 * s, 15, DEMP, Paint.Align.LEFT, true);
             tekst(c, fmt(val, des) + " " + enh, r.right - 10 * s, r.centerY() + 7 * s, 18, TEKST, Paint.Align.RIGHT, true);
+        }
+
+        // ----- OVELSESKJOERING (3.0) -----
+        void ovelse(Canvas c) {
+            String dagTxt = "i dag " + (int) (ovDagSek / 60) + " min \u00b7 " + fmt(ovDagKm, 0) + " km";
+            topplinje(c, "\u00d8VELSESKJ\u00d8RING");
+            float top = 58 * s, bunn = H - 12 * s;
+            float hoyreW = Math.min(280 * s, W * 0.3f), hx = W - 18 * s - hoyreW;
+            double f = fart();
+            int g = ovGrense;
+            // skilt
+            float sk = Math.min(150 * s, (bunn - top) * 0.32f), sx = 22 * s + sk / 2, sy = top + sk / 2 + 6 * s;
+            if (g > 0) {
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); c.drawCircle(sx, sy, sk / 2, p);
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(sk * 0.085f); p.setColor(Color.rgb(232, 72, 60)); c.drawCircle(sx, sy, sk / 2 - sk * 0.045f, p);
+                tekst(c, "" + g, sx, sy + sk * 0.17f, sk * 0.48f / s, Color.rgb(17, 17, 17), Paint.Align.CENTER, true);
+            } else {
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * s); p.setColor(KANT); c.drawCircle(sx, sy, sk / 2, p);
+                tekst(c, "?", sx, sy + sk * 0.17f, sk * 0.48f / s, DEMP, Paint.Align.CENTER, true);
+            }
+            int over = (g > 0 && !Double.isNaN(f)) ? (int) Math.round(f - g) : -99;
+            int farge = g <= 0 || Double.isNaN(f) ? TEKST : (over <= 0 ? GRONN : (over <= 5 ? ORANSJE : ROED));
+            String txt = g <= 0 ? "VELG FARTSGRENSE" : (Double.isNaN(f) ? "VENTER P\u00c5 FART" : (over <= 0 ? "GODT \u2013 UNDER GRENSA" : (over <= 5 ? "LITT OVER \u2013 SLAKK AV" : "FOR FORT")));
+            float fx = 22 * s + sk + 26 * s;
+            tekst(c, "FART", fx, top + 18 * s, 15, DEMP, Paint.Align.LEFT, true);
+            float fs = Math.min(sk * 1.25f, (hx - fx) * 0.55f);
+            tekst(c, fmt(f, 0), fx - 6 * s, top + 18 * s + fs * 0.88f, fs / s, farge, Paint.Align.LEFT, true);
+            tekst(c, txt, fx, top + 18 * s + fs * 0.88f + 28 * s, 20, farge, Paint.Align.LEFT, true);
+            String vei = ovAutoGrense > 0 ? (ovVei.isEmpty() ? "grense fra kartet" : ovVei + " \u00b7 grense fra kartet") : (ovFg.klar ? (ovGps ? "fant ikke veien i kartet" : "venter p\u00e5 GPS") : (ovFg.feil.isEmpty() ? "laster kart ..." : ovFg.feil));
+            tekst(c, ovAuto ? vei : "valgt for h\u00e5nd \u00b7 g\u00e5r tilbake til AUTO ved ny grense", fx, top + 18 * s + fs * 0.88f + 52 * s, 15, DEMP, Paint.Align.LEFT, false);
+            // grenseknapper
+            float ky = top + Math.max(sk, fs * 0.88f + 60 * s) + 22 * s;
+            tekst(c, "FARTSGRENSE \u2013 AUTOMATISK FRA GPS \u00b7 TRYKK FOR \u00c5 OVERSTYRE", 22 * s, ky, 13, DEMP, Paint.Align.LEFT, true);
+            boolean autoOk = ovAuto && ovAutoGrense > 0;
+            tekst(c, autoOk ? "\u25cf AUTO" : "MANUELL", hx - 16 * s, ky, 13, autoOk ? GRONN : GUL, Paint.Align.RIGHT, true);
+            int[] gr = { 30, 40, 50, 60, 70, 80, 90, 110 };
+            float bw = (hx - 16 * s - 22 * s - 7 * 8 * s) / 8f, bh = Math.min(54 * s, (bunn - ky) * 0.3f);
+            for (int i = 0; i < gr.length; i++) valg(c, new RectF(22 * s + i * (bw + 8 * s), ky + 10 * s, 22 * s + i * (bw + 8 * s) + bw, ky + 10 * s + bh), "" + gr[i], g == gr[i], "OVG:" + gr[i]);
+            // turtall
+            RectF tr = new RectF(22 * s, bunn - 74 * s, hx - 16 * s, bunn);
+            kort(c, tr, KANT);
+            double rp = turtall();
+            tekst(c, "TURTALL", tr.left + 16 * s, tr.top + 22 * s, 13, DEMP, Paint.Align.LEFT, true);
+            tekst(c, Double.isNaN(rp) ? "\u2013" : fmt(rp, 0) + " o/min", tr.right - 16 * s, tr.top + 22 * s, 15, TEKST, Paint.Align.RIGHT, true);
+            float bx0 = tr.left + 16 * s, bx1 = tr.right - 16 * s, by0 = tr.top + 34 * s, by1 = by0 + 16 * s;
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(26, 26, 26)); c.drawRoundRect(new RectF(bx0, by0, bx1, by1), 8 * s, 8 * s, p);
+            p.setColor(Color.rgb(18, 57, 31)); c.drawRect(bx0 + (bx1 - bx0) * 1500f / 4000f, by0, bx0 + (bx1 - bx0) * 2500f / 4000f, by1, p);
+            if (!Double.isNaN(rp)) {
+                float k = (float) Math.max(0, Math.min(1, rp / 4000.0));
+                p.setColor(rp > 3000 ? ROED : (rp > 2500 ? ORANSJE : (rp >= 1500 ? GRONN : Color.rgb(120, 120, 120))));
+                c.drawRoundRect(new RectF(bx0, by0, bx0 + k * (bx1 - bx0), by1), 8 * s, 8 * s, p);
+            }
+            tekst(c, "gr\u00f8nt felt 1 500\u20132 500", (bx0 + bx1) / 2, by1 + 16 * s, 13, GRONN, Paint.Align.CENTER, false);
+            tekst(c, "Fartsgrenser \u00a9 OpenStreetMap-bidragsytere", tr.right - 16 * s, by1 + 16 * s, 11, Color.rgb(90, 90, 90), Paint.Align.RIGHT, false);
+            // gir
+            float gb = bunn - 70 * s - 12 * s - 56 * s - 12 * s;
+            RectF gk = new RectF(hx, top, W - 18 * s, gb);
+            String[] rad = girRaad();
+            boolean raad = !rad[1].isEmpty();
+            p.setStyle(Paint.Style.FILL); p.setColor(raad ? Color.rgb(20, 11, 4) : KORT); c.drawRoundRect(gk, 24 * s, 24 * s, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(raad ? ORANSJE : KANT); c.drawRoundRect(gk, 24 * s, 24 * s, p);
+            tekst(c, "GIR N\u00c5", gk.centerX(), gk.top + 30 * s, 16, GUL, Paint.Align.CENTER, true);
+            float gsz = Math.min(gk.height() * 0.5f, gk.width() * 0.6f);
+            tekst(c, gear.isEmpty() ? "\u2013" : gear, gk.centerX(), gk.top + 36 * s + gsz * 0.86f, gsz / s, TEKST, Paint.Align.CENTER, true);
+            tekst(c, rad[1], gk.centerX(), gk.bottom - 44 * s, 28, ORANSJE, Paint.Align.CENTER, true);
+            tekst(c, rad[2], gk.centerX(), gk.bottom - 18 * s, 15, Color.rgb(201, 201, 201), Paint.Align.CENTER, false);
+            RectF st = new RectF(hx, gb + 12 * s, W - 18 * s, gb + 12 * s + 70 * s);
+            kort(c, st, KANT);
+            tekst(c, "MYKE STARTER", st.left + 16 * s, st.top + 22 * s, 12, DEMP, Paint.Align.LEFT, true);
+            tekst(c, ovMyke + " av " + ovStarter, st.left + 16 * s, st.top + 54 * s, 28, TEKST, Paint.Align.LEFT, true);
+            tekst(c, "HARD BREMS", st.centerX() + 10 * s, st.top + 22 * s, 12, DEMP, Paint.Align.LEFT, true);
+            tekst(c, "" + ovHard, st.centerX() + 10 * s, st.top + 54 * s, 28, ovHard > 0 ? GUL : TEKST, Paint.Align.LEFT, true);
+            knapp(c, new RectF(hx, bunn - 56 * s, W - 18 * s, bunn), "START NY \u00d8KT", GRONN, "OVNY");
+            tekst(c, dagTxt + " \u00b7 denne \u00f8kta " + (int) (ovOktSek / 60) + " min", hx - 16 * s, bunn - 74 * s - 10 * s, 14, DEMP, Paint.Align.RIGHT, false);
+        }
+
+        // {gjeldende gir, raad, tilleggstekst}
+        String[] girRaad() {
+            int gi = -1, gh = -1;
+            try { gi = Integer.parseInt(gear.trim()); } catch (Exception ignored) { }
+            try { gh = Integer.parseInt(ghost.trim()); } catch (Exception ignored) { }
+            double rp = turtall(), f = fart();
+            if (gi > 0 && gh > 0 && gh != gi) return new String[] { gear, gh > gi ? "\u2191 GIR OPP TIL " + gh : "\u2193 GIR NED TIL " + gh, "rolig, ingen hast" };
+            if (gi > 0 && !Double.isNaN(rp)) {
+                if (rp > 2700 && gi < 5) return new String[] { gear, "\u2191 GIR OPP TIL " + (gi + 1), "turtallet er h\u00f8yt" };
+                if (rp < 1250 && gi > 1 && !Double.isNaN(f) && f > 12) return new String[] { gear, "\u2193 GIR NED TIL " + (gi - 1), "motoren g\u00e5r for tungt" };
+            }
+            return new String[] { gear, "", gi > 0 ? "fint gir" : "" };
         }
 
         // ----- TUR -----
@@ -949,9 +1294,9 @@ public class MainActivity extends Activity {
         }
 
         void valg(Canvas c, RectF r, String t, boolean paa, String handl) {
-            p.setStyle(Paint.Style.FILL); p.setColor(paa ? Color.rgb(30, 110, 170) : Color.rgb(22, 40, 56));
+            p.setStyle(Paint.Style.FILL); p.setColor(paa ? Color.rgb(26, 15, 5) : Color.rgb(17, 17, 17));
             c.drawRoundRect(r, 12 * s, 12 * s, p);
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(paa ? Color.WHITE : KANT);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(paa ? ORANSJE : Color.rgb(51, 51, 51));
             c.drawRoundRect(r, 12 * s, 12 * s, p);
             float st = Math.min(18, r.height() / s * 0.38f);
             tekst(c, t, r.centerX(), r.centerY() + st * s * 0.35f, st, TEKST, Paint.Align.CENTER, true);
@@ -1046,6 +1391,8 @@ public class MainActivity extends Activity {
     // ---------- handlinger ----------
     void handling(String a) {
         if (a.startsWith("TUR:")) { turValg = a.substring(4); return; }
+        if (a.startsWith("OVG:")) { ovGrense = Integer.parseInt(a.substring(4)); ovAuto = false; ovManVei = ovVeiNr; return; }
+        if (a.equals("OVNY")) { ovMyke = 0; ovStarter = 0; ovHard = 0; ovOktSek = 0; ovLagre(); settMelding("Ny \u00f8kt startet"); return; }
         if (a.startsWith("TV:")) { tVarmer = a.substring(3); pref.edit().putString("tVarmer", tVarmer).apply(); return; }
         if (a.startsWith("TK:")) { tStart = ((tStart + Integer.parseInt(a.substring(3))) % 1440 + 1440) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
         if (a.equals("TNAA")) { Calendar k = Calendar.getInstance(); tStart = ((k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE) + 15 + 4) / 5 * 5) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
@@ -1188,7 +1535,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (side >= 8 && web.canGoBack()) web.goBack();
+        if (erNett(side) && web.canGoBack()) web.goBack();
         else visSide(0);
     }
 

@@ -16,6 +16,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Hent fartsgrenser fra OpenStreetMap
+        run: |
+          mkdir -p app/src/main/assets
+          python3 tools/fartsgrenser.py app/src/main/assets/fartsgrenser.bin || echo "Fartsgrenser ble ikke hentet"
       - name: Bygg appen
         run: gradle assembleDebug --no-daemon
       - name: Last opp APK
