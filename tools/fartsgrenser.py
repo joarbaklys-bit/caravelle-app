@@ -3,7 +3,11 @@
 # og lagrer dem kompakt til appen: app/src/main/assets/fartsgrenser.bin
 # Format (big endian): "CVF1", int antNavn, navn (writeUTF), int antVeier,
 #   per vei: byte fart, int navnNr, int antPunkt, deretter alle punkter: int lat*1e6, int lon*1e6
-import json, struct, sys, urllib.request, urllib.parse, re, time
+import json, struct, sys, urllib.request, urllib.parse, re, time, os, subprocess, socket
+
+# bare IPv4 (GitHub-maskinene har ikke IPv6 ut)
+_gai = socket.getaddrinfo
+socket.getaddrinfo = lambda h, p, f=0, *a, **k: _gai(h, p, socket.AF_INET, *a, **k)
 
 BBOX = (59.10, 10.30, 60.35, 11.80)   # sor, vest, nord, ost: Sarpsborg - Nannestad, Oslo - Bjorkelangen
 Q = """[out:json][timeout:900][maxsize:2000000000];
@@ -35,16 +39,47 @@ def hent():
                 print("Feil:", e, flush=True); time.sleep(20)
     return None
 
-def main(ut):
+VEITYPER = set("motorway motorway_link trunk trunk_link primary primary_link secondary secondary_link tertiary tertiary_link unclassified residential living_street".split())
+
+def fra_pbf(pbf):
+    """Geofabrik-uttrekk av Norge -> veier med fartsgrense i omraadet (krever osmium-tool)."""
+    s, w, n, e = BBOX
+    try:
+        subprocess.run(["osmium", "extract", "-b", "%f,%f,%f,%f" % (w, s, e, n), pbf, "-o", "/tmp/omr.pbf", "--overwrite"], check=True)
+        subprocess.run(["osmium", "tags-filter", "/tmp/omr.pbf", "w/maxspeed", "-o", "/tmp/ms.pbf", "--overwrite"], check=True)
+        subprocess.run(["osmium", "export", "/tmp/ms.pbf", "-f", "geojsonseq", "--geometry-types=linestring", "-o", "/tmp/ms.geojsonseq", "--overwrite"], check=True)
+    except Exception as ex:
+        print("osmium feilet:", ex); return None
+    ut = []
+    with open("/tmp/ms.geojsonseq", encoding="utf-8") as f:
+        for linje in f:
+            linje = linje.strip().lstrip("\x1e")
+            if not linje: continue
+            try: o = json.loads(linje)
+            except Exception: continue
+            tg = o.get("properties", {}); geo = o.get("geometry", {})
+            if tg.get("highway") not in VEITYPER or geo.get("type") != "LineString": continue
+            ut.append((tg, [(la, lo) for lo, la in geo.get("coordinates", [])]))
+    return ut
+
+def fra_overpass():
     d = hent()
-    if not d: print("Fikk ikke fartsgrenser - appen bygges uten (manuell grense virker)"); return 0
-    navn, nmap, veier = [], {}, []
+    if not d: return None
+    ut = []
     for el in d.get("elements", []):
         if el.get("type") != "way" or "geometry" not in el: continue
-        tg = el.get("tags", {})
+        ut.append((el.get("tags", {}), [(p["lat"], p["lon"]) for p in el["geometry"] if p]))
+    return ut
+
+def main(ut, pbf=None):
+    rader = fra_pbf(pbf) if pbf and os.path.exists(pbf) and os.path.getsize(pbf) > 1000000 else None
+    if rader is None: rader = fra_overpass()
+    if not rader: print("Fikk ikke fartsgrenser - appen bygges uten (manuell grense virker)"); return 0
+    navn, nmap, veier = [], {}, []
+    for tg, pts in rader:
         f = fart(tg.get("maxspeed"))
         if f <= 0: continue
-        g = [(int(round(p["lat"] * 1e6)), int(round(p["lon"] * 1e6))) for p in el["geometry"] if p]
+        g = [(int(round(la * 1e6)), int(round(lo * 1e6))) for la, lo in pts]
         if len(g) < 2: continue
         n = tg.get("name") or tg.get("ref") or ""
         if n not in nmap: nmap[n] = len(navn); navn.append(n)
@@ -61,4 +96,4 @@ def main(ut):
     return 0
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None))

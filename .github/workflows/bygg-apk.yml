@@ -19,7 +19,10 @@ jobs:
       - name: Hent fartsgrenser fra OpenStreetMap
         run: |
           mkdir -p app/src/main/assets
-          python3 tools/fartsgrenser.py app/src/main/assets/fartsgrenser.bin || echo "Fartsgrenser ble ikke hentet"
+          sudo apt-get install -y -qq osmium-tool > /dev/null || echo "fikk ikke osmium"
+          curl -4 -sSL --retry 3 -o /tmp/norge.osm.pbf https://download.geofabrik.de/europe/norway-latest.osm.pbf || echo "fikk ikke lastet ned Norge-kartet"
+          python3 tools/fartsgrenser.py app/src/main/assets/fartsgrenser.bin /tmp/norge.osm.pbf || echo "Fartsgrenser ble ikke hentet"
+          ls -la app/src/main/assets || true
       - name: Bygg appen
         run: gradle assembleDebug --no-daemon
       - name: Last opp APK
