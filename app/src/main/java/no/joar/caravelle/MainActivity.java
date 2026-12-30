@@ -80,10 +80,10 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.1";
+    static final String VERSJON = "3.2";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
-    static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
+    static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
     static int sideNr(String n) { for (int i = 0; i < SIDER.length; i++) if (SIDER[i].equals(n)) return i; return 0; }
     static boolean erNett(int s) { return s >= 0 && s < SIDER.length && (SIDER[s].equals("PC") || SIDER[s].equals("R4")); }
 
@@ -98,6 +98,15 @@ public class MainActivity extends Activity {
     volatile String r4Ip, pcIp;
     volatile long r4T, pcT, stromT, kmT, r4UdpT, r4PcT, fgSendtT, campT, campSpurt;
     volatile String campTxt = ""; volatile boolean campPaa = false;
+    // 3.2: rekorder, 0-100, velkomst og spill
+    double rB100, rB60, rTopp, rBoost, rHp, aSist100 = Double.NaN, aSist60 = Double.NaN;
+    long a0T = 0, aStoppT = 0, rLagretT = 0, rNullT = 0, velkomstT = 0;
+    boolean aKlar = false, a60 = false, rEndret = false;
+    String spill = "SNAKE";
+    int[] snX = new int[400], snY = new int[400]; int snLen = 0, snDx = 1, snDy = 0, snNyDx = 1, snNyDy = 0, snMatX, snMatY, snPoeng = 0, snBest = 0;
+    boolean snLever = false; long snT = 0; final java.util.Random rnd = new java.util.Random();
+    static final int SN_B = 24, SN_H = 14;
+    int treFase = 0; long treT = 0, treGront = 0; double treSist = Double.NaN, treBest = 0; boolean treRodt = false;
     double v = Double.NaN, rpm = Double.NaN, boost = Double.NaN, hp = Double.NaN, nm = Double.NaN, kv = Double.NaN,
             lpm = Double.NaN, lpmSnitt = Double.NaN, last = Double.NaN;
     String gear = "", ghost = "", ghostRaa = "";
@@ -145,7 +154,8 @@ public class MainActivity extends Activity {
         r4Ip = pref.getString("r4", null);
         pcIp = pref.getString("pc", null);
         side = pref.getInt("side", 0);
-        if (pref.getInt("sideVer", 0) < 30) { side = 0; pref.edit().putInt("sideVer", 30).apply(); }
+        if (pref.getInt("sideVer", 0) < 32) { side = 0; pref.edit().putInt("sideVer", 32).apply(); }
+        rekHent(); velkomstT = System.currentTimeMillis();
         if (side < 0 || side >= SIDER.length) side = 0;
         ovLast();
         tVarmer = pref.getString("tVarmer", "DIESEL"); tKjor = pref.getInt("tKjor", 30); tStart = pref.getInt("tStart", 7 * 60);
@@ -242,6 +252,8 @@ public class MainActivity extends Activity {
     final Runnable tikk = new Runnable() {
         public void run() {
             ovTikk();
+            rekTikk();
+            spillTikk();
             if (!erNett(side)) tavle.invalidate();
             ui.postDelayed(this, 150);
         }
@@ -706,6 +718,87 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ---------- 3.2: rekorder og 0-100 (maales av seg selv fra stillestaaende) ----------
+    void rekHent() {
+        rB100 = pref.getFloat("rB100", 0); rB60 = pref.getFloat("rB60", 0); rTopp = pref.getFloat("rTopp", 0);
+        rBoost = pref.getFloat("rBoost", 0); rHp = pref.getFloat("rHp", 0);
+        snBest = pref.getInt("snBest", 0); treBest = pref.getFloat("treBest", 0);
+    }
+    void rekLagre() {
+        pref.edit().putFloat("rB100", (float) rB100).putFloat("rB60", (float) rB60).putFloat("rTopp", (float) rTopp)
+            .putFloat("rBoost", (float) rBoost).putFloat("rHp", (float) rHp).apply();
+        rEndret = false; rLagretT = System.currentTimeMillis();
+    }
+    static String sek(double x) { return String.format(Locale.US, "%.1f", x).replace('.', ','); }
+    void rekTikk() {
+        long n = System.currentTimeMillis();
+        double f = fartNaa();
+        if (!Double.isNaN(f)) {
+            if (f < 1) { if (aStoppT == 0) aStoppT = n; if (n - aStoppT > 1000 && !aKlar) { aKlar = true; a0T = 0; a60 = false; } }
+            else {
+                aStoppT = 0;
+                if (aKlar && a0T == 0) { a0T = n; a60 = false; }
+                if (a0T != 0) {
+                    double t = (n - a0T) / 1000.0;
+                    if (!a60 && f >= 60) { a60 = true; aSist60 = t; if (rB60 <= 0 || t < rB60) { rB60 = t; rEndret = true; } }
+                    if (f >= 100) {
+                        aSist100 = t; aKlar = false; a0T = 0;
+                        if (rB100 <= 0 || t < rB100) { rB100 = t; rEndret = true; settMelding("NY REKORD 0\u2013100: " + sek(t) + " s!"); }
+                        else settMelding("0\u2013100: " + sek(t) + " s  (rekord " + sek(rB100) + " s)");
+                    } else if (t > 40 || f < 1) { aKlar = false; a0T = 0; }
+                }
+            }
+            if (f > rTopp && f < 220) { rTopp = f; rEndret = true; }
+        }
+        if (stromT != 0 && n - stromT < 3000) {
+            if (!Double.isNaN(boost) && boost > rBoost && boost < 4) { rBoost = boost; rEndret = true; }
+            if (!Double.isNaN(hp) && hp > rHp && hp < 400) { rHp = hp; rEndret = true; }
+        }
+        if (rEndret && n - rLagretT > 5000) rekLagre();
+    }
+
+    // ---------- 3.2: spill (bare naar bilen staar stille) ----------
+    boolean staarStille() { double f = fartNaa(); return Double.isNaN(f) || f < 3; }
+    void snStart() {
+        snLen = 4; for (int i = 0; i < snLen; i++) { snX[i] = 8 - i; snY[i] = SN_H / 2; }
+        snDx = snNyDx = 1; snDy = snNyDy = 0; snPoeng = 0; snLever = true; snT = System.currentTimeMillis(); snMat();
+    }
+    void snMat() {
+        for (int k = 0; k < 200; k++) {
+            int x = rnd.nextInt(SN_B), y = rnd.nextInt(SN_H); boolean opptatt = false;
+            for (int i = 0; i < snLen; i++) if (snX[i] == x && snY[i] == y) { opptatt = true; break; }
+            if (!opptatt) { snMatX = x; snMatY = y; return; }
+        }
+    }
+    void spillTikk() {
+        long n = System.currentTimeMillis();
+        if (!SIDER[side].equals("SPILL")) { snLever = false; return; }
+        if (!staarStille()) { snLever = false; treFase = 0; return; }
+        if (snLever && n - snT >= Math.max(90, 190 - snPoeng * 3)) {
+            snT = n;
+            if (snNyDx != -snDx || snNyDy != -snDy) { snDx = snNyDx; snDy = snNyDy; }
+            int nx = snX[0] + snDx, ny = snY[0] + snDy;
+            boolean dod = nx < 0 || ny < 0 || nx >= SN_B || ny >= SN_H;
+            for (int i = 0; i < snLen - 1 && !dod; i++) if (snX[i] == nx && snY[i] == ny) dod = true;
+            if (dod) { snLever = false; if (snPoeng > snBest) { snBest = snPoeng; pref.edit().putInt("snBest", snBest).apply(); settMelding("NY REKORD I SNAKE: " + snPoeng); } return; }
+            boolean spiser = nx == snMatX && ny == snMatY;
+            if (spiser && snLen < snX.length) snLen++;
+            for (int i = snLen - 1; i > 0; i--) { snX[i] = snX[i - 1]; snY[i] = snY[i - 1]; }
+            snX[0] = nx; snY[0] = ny;
+            if (spiser) { snPoeng++; snMat(); }
+        }
+        // juletre: tre gule med 0,5 s mellom, saa groent (som bracket racing, full tree)
+        if (treFase >= 1 && treFase <= 3 && n - treT >= 500) { treFase++; treT = n; if (treFase == 4) treGront = n; }
+    }
+    void treTrykk() {
+        long n = System.currentTimeMillis();
+        if (treFase == 0 || treFase == 5) { treFase = 1; treT = n + 1000; treRodt = false; treSist = Double.NaN; return; }   // starter om 1 s
+        double r = (n - (treFase == 4 ? treGront : (treT + (4 - treFase) * 500L))) / 1000.0;
+        if (treFase < 4) { treRodt = true; treSist = r; treFase = 5; settMelding("R\u00d8DT LYS! " + String.format(Locale.US, "%.3f", r).replace('.', ',') + " s for tidlig"); return; }
+        treSist = r; treFase = 5;
+        if (treBest <= 0 || r < treBest) { treBest = r; pref.edit().putFloat("treBest", (float) r).apply(); settMelding("NY REKORD REAKSJON: " + String.format(Locale.US, "%.3f", r).replace('.', ',') + " s"); }
+    }
+
     // 3.1: liten pakke til PC-en (fartsgrensen)
     void sendPc(final int port, final String t) {
         final String ip = pcIp; if (ip == null) return;
@@ -747,6 +840,7 @@ public class MainActivity extends Activity {
                 trippTid = Long.parseLong(m.group(6)); dagTid = Long.parseLong(m.group(7)); kmT = n;
                 if (n - stromT > 3000) leggTilGraf((float) fartR4, Float.NaN, Float.NaN, Float.NaN);
             } else if ((m = P_LIV.matcher(t)).find()) {
+                if (m.group(3).equals("TENNING") && !"TENNING".equals(nokkel) && !"?".equals(nokkel)) velkomstT = n;   // 3.2: velkomst naar tenningen kommer paa
                 r4Ver = m.group(1); r4Nett = m.group(2); nokkel = m.group(3); motor = Integer.parseInt(m.group(4)); rpmR4 = Integer.parseInt(m.group(5));
             } else if ((m = P_DOR.matcher(t)).find()) {
                 dorB = Integer.parseInt(m.group(1), 16);
@@ -870,9 +964,12 @@ public class MainActivity extends Activity {
                     case "TIMER": timer(c); break;
                     case "BIL": bil(c); break;
                     case "GRAF": graf(c); break;
+                    case "REKORD": rekord(c); break;
+                    case "SPILL": spillSide(c); break;
                     default: status(c);
                 }
                 long n = System.currentTimeMillis();
+                if (velkomstT != 0 && n - velkomstT < 7000) velkomst(c);   // 3.2
                 if (!melding.isEmpty() && n - meldingT < 5000) {
                     p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(235, 26, 26, 26));
                     RectF r = new RectF(W * 0.2f, H - 46 * s, W * 0.8f, H - 8 * s);
@@ -991,8 +1088,9 @@ public class MainActivity extends Activity {
             float x = W - 22 * s;
             String u = Double.isNaN(ute) ? "" : "ute " + fmt(ute, 0) + "\u00b0";
             if (!u.isEmpty()) { tekst(c, u, x, 28 * s, 15, DEMP, Paint.Align.RIGHT, false); p.setTextSize(15 * s); x -= p.measureText(u) + 22 * s; }
+            if (!Double.isNaN(ute) && ute <= 3 && ute > -40) { String is = "\u2744 MULIG GLATT"; tekst(c, is, x, 28 * s, 15, BLAA, Paint.Align.RIGHT, true); p.setTextSize(15 * s); x -= p.measureText(is) + 22 * s; }   // 3.2: isvarsel
             String[] nv = { "PC", "BLUETOOTH", "R4" };
-            boolean[] ok = { fersk(stromT, 5000) || fersk(pcT, 30000), bleKlar, fersk(r4T, 30000) };
+            boolean[] ok = { fersk(stromT, 5000) || fersk(pcT, 30000), bleKlar || fersk(r4PcT, 15000), fersk(r4T, 30000) };   // 3.2: blaa ogsaa naar PC-broen gjoer jobben
             int[] fa = { GRONN, BLAA, GRONN };
             for (int i = 0; i < 3; i++) {
                 p.setTypeface(TF); p.setTextSize(14 * s);
@@ -1393,11 +1491,102 @@ public class MainActivity extends Activity {
             tekst(c, fmt(sist, des) + " " + enh + (mx > -1e8f ? "   (h\u00f8yest " + fmt(mx, des) + ")" : ""), r.right - 12 * s, r.top + 18 * s, 14, TEKST, Paint.Align.RIGHT, true);
         }
 
+        // ----- 3.2: VELKOMST -----
+        void velkomst(Canvas c) {
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(242, 0, 0, 0)); c.drawRect(0, 0, W, H, p);
+            int t = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+            String hilsen = t >= 5 && t < 10 ? "GOD MORGEN" : (t < 18 && t >= 10 ? "GOD DAG" : (t >= 18 && t < 23 ? "GOD KVELD" : "GOD NATT"));
+            tekst(c, hilsen + ", JOAR", W / 2, H * 0.30f, 46, TEKST, Paint.Align.CENTER, true);
+            p.setStyle(Paint.Style.FILL); p.setColor(ORANSJE); c.drawRect(W / 2 - 60 * s, H * 0.34f, W / 2 + 60 * s, H * 0.34f + 3 * s, p);
+            String l1 = (Double.isNaN(ute) ? "" : "Ute " + fmt(ute, 0) + "\u00b0" + (ute <= 3 ? "  \u2744 mulig glatt" : "")) + (Double.isNaN(kupe) ? "" : "   \u00b7   kup\u00e9 " + fmt(kupe, 0) + "\u00b0");
+            String l2 = (Double.isNaN(dag) ? "" : "I dag " + fmt(dag, 0) + " km") + (Double.isNaN(tankRekk) ? "" : "   \u00b7   rekkevidde " + fmt(tankRekk, 0) + " km");
+            tekst(c, l1, W / 2, H * 0.50f, 24, !Double.isNaN(ute) && ute <= 3 ? BLAA : DEMP, Paint.Align.CENTER, false);
+            tekst(c, l2, W / 2, H * 0.60f, 24, DEMP, Paint.Align.CENTER, false);
+            tekst(c, rB100 > 0 ? "Rekord 0\u2013100: " + sek(rB100) + " s" : "", W / 2, H * 0.72f, 18, GULL, Paint.Align.CENTER, true);
+            tekst(c, "trykk for \u00e5 lukke", W / 2, H - 24 * s, 13, Color.rgb(90, 90, 90), Paint.Align.CENTER, false);
+            knapper.add(new Knapp(new RectF(0, 0, W, H), "VELKOMST_LUKK"));
+        }
+
+        // ----- 3.2: REKORD -----
+        void rekord(Canvas c) {
+            topplinje(c, "REKORDER");
+            float top = 56 * s, gap = 10 * s, bw = (W - 20 * s - 2 * gap) / 3, bh = (H - top - 90 * s - gap) / 2;
+            String[][] k = {
+                { "0\u2013100 KM/T", rB100 > 0 ? sek(rB100) : "\u2013", "s", Double.isNaN(aSist100) ? "ingen m\u00e5ling i dag" : "siste " + sek(aSist100) + " s" },
+                { "0\u201360 KM/T", rB60 > 0 ? sek(rB60) : "\u2013", "s", Double.isNaN(aSist60) ? "" : "siste " + sek(aSist60) + " s" },
+                { "TOPPFART", rTopp > 0 ? fmt(rTopp, 0) : "\u2013", "km/t", "h\u00f8yeste m\u00e5lt" },
+                { "MAKS BOOST", rBoost > 0 ? fmt(rBoost, 2) : "\u2013", "bar", "fra KKL" },
+                { "MAKS EFFEKT", rHp > 0 ? fmt(rHp, 0) : "\u2013", "hk", "beregnet fra KKL" },
+                { "REAKSJON", treBest > 0 ? String.format(Locale.US, "%.3f", treBest).replace('.', ',') : "\u2013", "s", "beste p\u00e5 juletreet" } };
+            for (int i = 0; i < 6; i++) {
+                float x = 10 * s + (i % 3) * (bw + gap), y = top + (i / 3) * (bh + gap);
+                flis3(c, new RectF(x, y, x + bw, y + bh), k[i][0], k[i][1], k[i][2], k[i][3], Double.NaN, 0);
+            }
+            String st = a0T != 0 ? "M\u00c5LER  " + sek((System.currentTimeMillis() - a0T) / 1000.0) + " s" : (aKlar ? "KLAR \u2013 gi gass, s\u00e5 m\u00e5les 0\u2013100 av seg selv" : "Stopp helt opp, s\u00e5 er 0\u2013100 klar");
+            tekst(c, st, 18 * s, H - 34 * s, 20, a0T != 0 ? ORANSJE : (aKlar ? GRONN : DEMP), Paint.Align.LEFT, true);
+            boolean bekreft = System.currentTimeMillis() - rNullT < 3000;
+            knapp(c, new RectF(W - 230 * s, H - 70 * s, W - 10 * s, H - 12 * s), bekreft ? "TRYKK IGJEN" : "NULLSTILL", ROED, "REKNULL");
+        }
+
+        // ----- 3.2: SPILL -----
+        void spillSide(Canvas c) {
+            topplinje(c, "SPILL");
+            float top = 56 * s;
+            valg(c, new RectF(10 * s, top, 170 * s, top + 44 * s), "SNAKE", spill.equals("SNAKE"), "SPILL:SNAKE");
+            valg(c, new RectF(180 * s, top, 360 * s, top + 44 * s), "JULETRE", spill.equals("TRE"), "SPILL:TRE");
+            if (!staarStille()) {
+                tekst(c, "Spill bare n\u00e5r bilen st\u00e5r stille", W / 2, H * 0.55f, 30, ORANSJE, Paint.Align.CENTER, true);
+                return;
+            }
+            float y0 = top + 56 * s;
+            if (spill.equals("SNAKE")) {
+                float bredde = W * 0.66f, rute = Math.min(bredde / SN_B, (H - y0 - 10 * s) / SN_H);
+                float bx = 10 * s, by = y0;
+                RectF brett = new RectF(bx, by, bx + rute * SN_B, by + rute * SN_H);
+                kort(c, brett, KANT);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(ROED); c.drawCircle(bx + (snMatX + 0.5f) * rute, by + (snMatY + 0.5f) * rute, rute * 0.38f, p);
+                for (int i = snLen - 1; i >= 0; i--) {
+                    p.setColor(i == 0 ? ORANSJE : Color.rgb(200, 110, 30));
+                    c.drawRoundRect(new RectF(bx + snX[i] * rute + 1.5f * s, by + snY[i] * rute + 1.5f * s, bx + (snX[i] + 1) * rute - 1.5f * s, by + (snY[i] + 1) * rute - 1.5f * s), 4 * s, 4 * s, p);
+                }
+                if (!snLever) tekst(c, snLen == 0 ? "TRYKK START" : "GAME OVER \u2013 " + snPoeng + " POENG", brett.centerX(), brett.centerY(), 30, TEKST, Paint.Align.CENTER, true);
+                float px = brett.right + 16 * s, pw = W - 10 * s - px, k = Math.min(pw / 3, (H - y0 - 70 * s) / 3);
+                tekst(c, "POENG " + snPoeng, px, y0 + 22 * s, 20, TEKST, Paint.Align.LEFT, true);
+                tekst(c, "REKORD " + snBest, px + pw, y0 + 22 * s, 16, GULL, Paint.Align.RIGHT, true);
+                float cx = px + pw / 2, cy = y0 + 40 * s + k * 1.5f;
+                knapp(c, new RectF(cx - k / 2, cy - k * 1.5f, cx + k / 2, cy - k / 2), "\u25b2", BLAA, "SN:U");
+                knapp(c, new RectF(cx - k * 1.5f, cy - k / 2, cx - k / 2, cy + k / 2), "\u25c0", BLAA, "SN:L");
+                knapp(c, new RectF(cx + k / 2, cy - k / 2, cx + k * 1.5f, cy + k / 2), "\u25b6", BLAA, "SN:R");
+                knapp(c, new RectF(cx - k / 2, cy + k / 2, cx + k / 2, cy + k * 1.5f), "\u25bc", BLAA, "SN:D");
+                knapp(c, new RectF(px, H - 64 * s, px + pw, H - 12 * s), snLever ? "SPILLER ..." : "START", GRONN, "SN:START");
+            } else {
+                float tx = W * 0.25f, r = Math.min(34 * s, (H - y0 - 40 * s) / 11);
+                long n = System.currentTimeMillis();
+                for (int i = 0; i < 3; i++) {
+                    boolean paa = treFase == i + 1;
+                    p.setStyle(Paint.Style.FILL); p.setColor(paa ? Color.rgb(255, 190, 40) : Color.rgb(40, 32, 10));
+                    c.drawCircle(tx - r * 1.3f, y0 + r * (1.3f + i * 2.5f), r, p); c.drawCircle(tx + r * 1.3f, y0 + r * (1.3f + i * 2.5f), r, p);
+                }
+                float gy = y0 + r * (1.3f + 3 * 2.5f), ry = gy + r * 2.5f;
+                p.setColor(treFase == 4 || (treFase == 5 && !treRodt) ? GRONN : Color.rgb(10, 40, 20));
+                c.drawCircle(tx - r * 1.3f, gy, r, p); c.drawCircle(tx + r * 1.3f, gy, r, p);
+                p.setColor(treRodt ? ROED : Color.rgb(45, 12, 10));
+                c.drawCircle(tx - r * 1.3f, ry, r, p); c.drawCircle(tx + r * 1.3f, ry, r, p);
+                float ox = W * 0.48f;
+                tekst(c, Double.isNaN(treSist) ? "\u2013" : String.format(Locale.US, "%.3f", treSist).replace('.', ','), ox, y0 + 70 * s, 64, treRodt ? ROED : TEKST, Paint.Align.LEFT, true);
+                tekst(c, treRodt ? "R\u00d8DT LYS \u2013 for tidlig" : "REAKSJONSTID (s)  \u00b7  0,000 er perfekt", ox, y0 + 98 * s, 15, DEMP, Paint.Align.LEFT, false);
+                tekst(c, "Beste: " + (treBest > 0 ? String.format(Locale.US, "%.3f", treBest).replace('.', ',') + " s" : "\u2013"), ox, y0 + 130 * s, 20, GULL, Paint.Align.LEFT, true);
+                String knt = treFase == 0 || treFase == 5 ? "START TREET" : "GASS!";
+                knapp(c, new RectF(ox, H - 150 * s, W - 14 * s, H - 14 * s), knt, treFase == 0 || treFase == 5 ? BLAA : GRONN, "TRE");
+            }
+        }
+
         // ----- STATUS -----
         void status(Canvas c) {
             long n = System.currentTimeMillis();
             String[][] rad = {
-                    { "BLUETOOTH", bleKlar ? "koblet til skjermen (" + (bleVer.isEmpty() ? "ESP" : bleVer) + ")" + (fersk(r4UdpT, 15000) ? ", WiFi brukes" : ", R4 via skjermen") : bleTxt, bleKlar ? "OK" : "AV" },
+                    { "BLUETOOTH", bleKlar ? "koblet til skjermen (" + (bleVer.isEmpty() ? "ESP" : bleVer) + ")" + (fersk(r4UdpT, 15000) ? ", WiFi brukes" : ", R4 via skjermen") : (fersk(r4PcT, 15000) || fersk(r4UdpT, 15000) ? "ikke i bruk \u2013 PC-en tar seg av det" : bleTxt), bleKlar ? "OK" : (fersk(r4PcT, 15000) || fersk(r4UdpT, 15000) ? "IKKE I BRUK" : "AV") },
                     { "R4", r4Ip == null ? "leter ..." : r4Ip + "  " + r4Ver + "  nett " + r4Nett, fersk(r4T, 60000) ? "OK" : "BORTE" },
                     { "PC / NODE-RED", pcIp == null ? "ikke funnet" : pcIp, fersk(pcT, 20000) ? "OK" : "AV" },
                     { "LIVE-DATA FRA PC", fersk(stromT, 3000) ? "5 pakker i sekundet" : (stromT == 0 ? "ingen enn\u00e5" : "sist for " + siden(stromT)), fersk(stromT, 3000) ? "OK" : "AV" },
@@ -1412,7 +1601,7 @@ public class MainActivity extends Activity {
                 RectF r = new RectF(10 * s, 10 * s + i * h, W - 10 * s, 10 * s + (i + 1) * h - 5 * s);
                 kort(c, r, KANT);
                 String st = rad[i][2];
-                int farge = st.equals("OK") || st.equals("G\u00c5R") ? GRONN : (st.equals("?") ? GUL : ROED);
+                int farge = st.equals("OK") || st.equals("G\u00c5R") ? GRONN : (st.equals("?") ? GUL : (st.equals("IKKE I BRUK") ? BLAA : ROED));
                 p.setStyle(Paint.Style.FILL); p.setColor(farge); c.drawCircle(r.left + 22 * s, r.centerY(), 9 * s, p);
                 tekst(c, rad[i][0], r.left + 44 * s, r.centerY() + 7 * s, 18, TEKST, Paint.Align.LEFT, true);
                 tekst(c, rad[i][1], r.left + W * 0.32f, r.centerY() + 7 * s, 16, DEMP, Paint.Align.LEFT, false);
@@ -1432,6 +1621,12 @@ public class MainActivity extends Activity {
         if (a.equals("TNAA")) { Calendar k = Calendar.getInstance(); tStart = ((k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE) + 15 + 4) / 5 * 5) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
         if (a.startsWith("TM:")) { tKjor = Integer.parseInt(a.substring(3)); pref.edit().putInt("tKjor", tKjor).apply(); return; }
         if (a.equals("TSETT")) { timerSett(); return; }
+        if (a.equals("VELKOMST_LUKK")) { velkomstT = 0; return; }
+        if (a.equals("REKNULL")) { long n = System.currentTimeMillis(); if (n - rNullT < 3000) { rB100 = rB60 = rTopp = rBoost = rHp = 0; aSist100 = aSist60 = Double.NaN; rekLagre(); rNullT = 0; settMelding("Rekordene er nullstilt"); } else rNullT = n; return; }
+        if (a.startsWith("SPILL:")) { spill = a.substring(6); snLever = false; treFase = 0; return; }
+        if (a.equals("SN:START")) { if (!snLever) snStart(); return; }
+        if (a.startsWith("SN:")) { char d = a.charAt(3); if (d == 'U') { snNyDx = 0; snNyDy = -1; } else if (d == 'D') { snNyDx = 0; snNyDy = 1; } else if (d == 'L') { snNyDx = -1; snNyDy = 0; } else if (d == 'R') { snNyDx = 1; snNyDy = 0; } return; }
+        if (a.equals("TRE")) { treTrykk(); return; }
         if (a.equals("CAMPING")) { send(campPaa ? "CAMPING:AV" : "CAMPING=7", true); ui.postDelayed(new Runnable() { public void run() { campSpurt = 0; campSjekk(); } }, 1800); return; }
         if (a.equals("TAVBRYT")) { timerSerie(":CANCEL", "Avbryter timer ..."); return; }
         if (a.equals("TSJEKK")) { tSpurt = 0; timerSjekk(); return; }
