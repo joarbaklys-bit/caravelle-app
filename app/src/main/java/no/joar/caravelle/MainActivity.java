@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.7";
+    static final String VERSJON = "3.8";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -157,6 +157,13 @@ public class MainActivity extends Activity {
         side = pref.getInt("side", 0);
         if (pref.getInt("sideVer", 0) < 32) { side = 0; pref.edit().putInt("sideVer", 32).apply(); }
         rekHent(); velkomstT = System.currentTimeMillis();
+        // 3.8: startet av radioen ved oppstart -> legg appen i bakgrunnen, saa den sender data uten aa vaere i veien
+        if (getIntent() != null && getIntent().getBooleanExtra("fraOppstart", false)) ui.postDelayed(new Runnable() { public void run() { try { moveTaskToBack(true); } catch (Exception ignored) { } } }, 2500);
+        else if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this) && !pref.getBoolean("spurtOverlay", false)) {
+            pref.edit().putBoolean("spurtOverlay", true).apply();
+            settMelding("Tillat \u00abvis over andre apper\u00bb, s\u00e5 starter Caravelle av seg selv");
+            ui.postDelayed(new Runnable() { public void run() { aapneOverlay(); } }, 2500);
+        }
         if (side < 0 || side >= SIDER.length) side = 0;
         ovLast();
         tVarmer = pref.getString("tVarmer", "DIESEL"); tKjor = pref.getInt("tKjor", 30); tStart = pref.getInt("tStart", 7 * 60);
@@ -484,7 +491,7 @@ public class MainActivity extends Activity {
         if (ovGps && pcIp != null && n - fgSendtT >= 1000) {   // 3.1: fartsgrensen til PC-en (HDMI-skjermen viser skiltet)
             fgSendtT = n;
             String vei = ovVei == null ? "" : ovVei.replace("\\", "").replace("\"", "'");
-            sendPc(PC_FG, "{\"k\":\"FG\",\"g\":" + ovAutoGrense + ",\"auto\":" + (ovAuto ? "true" : "false") + ",\"vist\":" + ovGrense + ",\"vei\":\"" + vei + "\"}");
+            sendPc(PC_FG, "{\"k\":\"FG\",\"g\":" + ovAutoGrense + ",\"auto\":" + (ovAuto ? "true" : "false") + ",\"vist\":" + ovGrense + ",\"vei\":\"" + vei + "\"" + (Double.isNaN(gpsLat) ? "" : String.format(Locale.US, ",\"la\":%.6f,\"lo\":%.6f", gpsLat, gpsLon)) + "}");
         }
         double f = fartNaa();
         if (ovSistT == 0) ovSistT = n;
@@ -522,6 +529,7 @@ public class MainActivity extends Activity {
     final LocationListener gpsLytter = new LocationListener() {
         @Override public void onLocationChanged(Location l) {
             ovGps = true;
+            gpsLat = l.getLatitude(); gpsLon = l.getLongitude();   // 3.8: posisjonen sendes til PC-en
             if (!ovFg.klar) return;
             float br = (l.hasBearing() && l.hasSpeed() && l.getSpeed() > 3) ? l.getBearing() : -1;
             int w = ovFg.finn(l.getLatitude(), l.getLongitude(), br);
@@ -816,6 +824,12 @@ public class MainActivity extends Activity {
             }
         });
     }
+    void aapneOverlay() {
+        try { startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + getPackageName()))); } catch (Exception ignored) { }
+    }
+    boolean autostartOk() { return Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(this); }
+    volatile double gpsLat = Double.NaN, gpsLon = Double.NaN;
+
     void campSjekk() {
         long n = System.currentTimeMillis();
         if (n - campSpurt < 30000) return;
@@ -1620,6 +1634,7 @@ public class MainActivity extends Activity {
                     { "KILOMETER FRA R4", kmT == 0 ? "ingen enn\u00e5" : "sist for " + siden(kmT), fersk(kmT, 60000) ? "OK" : "AV" },
                     { "KINAVARMER", dslT == 0 ? "ikke sjekket" : forkort(dslTxt, 50), dslT == 0 ? "?" : (dslGaar ? "G\u00c5R" : "AV") },
                     { "VARSLER", varsler.isEmpty() ? "ingen" : varsler.replace("!", "").replace("|", ", "), varsler.isEmpty() ? "OK" : "!" },
+                    { "AUTOSTART", autostartOk() ? "starter av seg selv n\u00e5r radioen sl\u00e5s p\u00e5" : "trykk her og tillat \u00abvis over andre apper\u00bb", autostartOk() ? "OK" : "AV" },
                     { "APPEN", "Caravelle " + VERSJON, "OK" } };
             float h = (H - 20 * s) / rad.length;
             for (int i = 0; i < rad.length; i++) {
@@ -1633,6 +1648,7 @@ public class MainActivity extends Activity {
                 tekst(c, st, r.right - 16 * s, r.centerY() + 7 * s, 18, farge, Paint.Align.RIGHT, true);
             }
             knapper.add(new Knapp(new RectF(10 * s, 10 * s, W - 10 * s, 10 * s + h), "FINN"));
+            knapper.add(new Knapp(new RectF(10 * s, 10 * s + (rad.length - 2) * h, W - 10 * s, 10 * s + (rad.length - 1) * h), "AUTOSTART"));
         }
     }
 
@@ -1652,6 +1668,7 @@ public class MainActivity extends Activity {
         if (a.equals("SN:START")) { if (!snLever) snStart(); return; }
         if (a.startsWith("SN:")) { char d = a.charAt(3); if (d == 'U') { snNyDx = 0; snNyDy = -1; } else if (d == 'D') { snNyDx = 0; snNyDy = 1; } else if (d == 'L') { snNyDx = -1; snNyDy = 0; } else if (d == 'R') { snNyDx = 1; snNyDy = 0; } return; }
         if (a.equals("TRE")) { treTrykk(); return; }
+        if (a.equals("AUTOSTART")) { aapneOverlay(); return; }
         if (a.startsWith("TREROLL:")) { treRoll = Math.max(0, Math.min(700, treRoll + Integer.parseInt(a.substring(8)))); pref.edit().putInt("treRoll3", treRoll).apply(); return; }
         if (a.equals("CAMPING")) { send(campPaa ? "CAMPING:AV" : "CAMPING=7", true); ui.postDelayed(new Runnable() { public void run() { campSpurt = 0; campSjekk(); } }, 1800); return; }
         if (a.equals("TAVBRYT")) { timerSerie(":CANCEL", "Avbryter timer ..."); return; }
