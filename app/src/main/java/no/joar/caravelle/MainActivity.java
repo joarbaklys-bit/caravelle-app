@@ -603,6 +603,53 @@ public class MainActivity extends Activity {
         if (n - ovLagretT > 30000) { ovLagretT = n; ovLagre(); }
     }
 
+    // 3.18: tegner alle sidene som bilder og sender dem til PC-en (Skrivebord\Claude\App-sider)
+    volatile String bildeTxt = "";
+    void sendBilder() {
+        final String ip = pcIp;
+        if (ip == null) { settMelding("Ingen kontakt med PC-en"); return; }
+        int w = tavle.getWidth(), h = tavle.getHeight();
+        if (w < 10 || h < 10) return;
+        final List<String> navn = new ArrayList<>(); final List<byte[]> data = new ArrayList<>();
+        int gml = side; boolean g1 = gkApen, g2 = skarApen, g3 = qrApen, g4 = skiltMeny;
+        String gm = melding; melding = "";
+        int nr = 1;
+        for (int i = 0; i < SIDER.length + 3; i++) {
+            String nv;
+            gkApen = false; skarApen = false; qrApen = false; skiltMeny = false;
+            if (i < SIDER.length) { if (erNett(i)) continue; side = i; nv = SIDER[i]; }
+            else { side = java.util.Arrays.asList(SIDER).indexOf("\u00d8VELSE"); if (side < 0) side = 0;
+                   if (i == SIDER.length) { gkApen = true; nv = "GIRKART"; } else if (i == SIDER.length + 1) { skarApen = true; nv = "SKAAR"; } else { skiltMeny = true; nv = "OVELSE-SKILTMENY"; } }
+            try {
+                android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+                tavle.draw(new Canvas(bm));
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                bm.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bo); bm.recycle();
+                String rent = nv.replace("\u00d8", "O").replace("\u00c5", "AA").replace("\u00c6", "AE").replaceAll("[^A-Za-z0-9_-]", "_");
+                navn.add(String.format(Locale.US, "%02d_%s", nr++, rent)); data.add(bo.toByteArray());
+            } catch (Throwable e) { }
+        }
+        side = gml; gkApen = g1; skarApen = g2; qrApen = g3; skiltMeny = g4; melding = gm;
+        tavle.invalidate();
+        bildeTxt = "sender " + data.size() + " bilder ...";
+        settMelding("Sender " + data.size() + " bilder til PC-en ...");
+        startTraad(new Runnable() { public void run() {
+            int ok = 0;
+            for (int i = 0; i < data.size(); i++) {
+                try {
+                    java.net.HttpURLConnection k = (java.net.HttpURLConnection) new java.net.URL("http://" + ip + ":1880/cv/bilde?navn=" + navn.get(i)).openConnection();
+                    k.setConnectTimeout(4000); k.setReadTimeout(8000); k.setDoOutput(true); k.setRequestMethod("POST");
+                    k.setRequestProperty("Content-Type", "text/plain");
+                    byte[] b = android.util.Base64.encode(data.get(i), android.util.Base64.NO_WRAP);
+                    java.io.OutputStream o = k.getOutputStream(); o.write(b); o.close();
+                    if (k.getResponseCode() == 200) ok++;
+                    k.disconnect();
+                } catch (Exception ignored) { }
+            }
+            bildeTxt = ok + " av " + data.size() + " bilder sendt";
+            settMelding(ok == data.size() ? "Alle " + ok + " bildene er sendt til PC-en" : "Sendt " + ok + " av " + data.size() + " \u2013 har du kj\u00f8rt Node-RED-Samlepakke?");
+        } });
+    }
     static final int OV_PORT = 5027;
     void ovSendData() {
         final String j = "{\"k\":\"OV\",\"p\":" + ovPoeng() + ",\"myke\":" + ovMyke + ",\"starter\":" + ovStarter + ",\"rolig\":" + ovRolig + ",\"girok\":" + ovGirOk
@@ -1986,7 +2033,7 @@ public class MainActivity extends Activity {
                     { "VARSLER", varsler.isEmpty() ? "ingen" : varsler.replace("!", "").replace("|", ", "), varsler.isEmpty() ? "OK" : "!" },
                     { "GPS", gpsT == 0 ? (gpsPaa ? "ingen posisjon enn\u00e5" : "GPS ikke startet (tillatelse?)") : (fersk(gpsT, 6000) ? "posisjon" + (gpsNoy >= 0 ? " \u00b1" + Math.round(gpsNoy) + " m" : "") + (gpsSat >= 0 ? " \u00b7 " + gpsSat + " satellitter" : "") + (ovAutoGrense > 0 ? " \u00b7 " + (ovVei.isEmpty() ? "vei" : ovVei) + " " + ovAutoGrense : "") : "sist posisjon for " + siden(gpsT)), fersk(gpsT, 6000) ? "OK" : "AV" },
                     { "AUTOSTART", autostartOk() ? "starter av seg selv n\u00e5r radioen sl\u00e5s p\u00e5" : "trykk her og tillat \u00abvis over andre apper\u00bb", autostartOk() ? "OK" : "AV" },
-                    { "APPEN", "Caravelle " + VERSJON, "OK" } };
+                    { "APPEN", "Caravelle " + VERSJON + "  \u00b7  trykk her: SEND SIDER TIL PC" + (bildeTxt.isEmpty() ? "" : "  (" + bildeTxt + ")"), "OK" } };
             float h = (H - 20 * s) / rad.length;
             for (int i = 0; i < rad.length; i++) {
                 RectF r = new RectF(10 * s, 10 * s + i * h, W - 10 * s, 10 * s + (i + 1) * h - 5 * s);
@@ -2000,6 +2047,7 @@ public class MainActivity extends Activity {
             }
             knapper.add(new Knapp(new RectF(10 * s, 10 * s, W - 10 * s, 10 * s + h), "FINN"));
             knapper.add(new Knapp(new RectF(10 * s, 10 * s + (rad.length - 2) * h, W - 10 * s, 10 * s + (rad.length - 1) * h), "AUTOSTART"));
+            knapper.add(new Knapp(new RectF(10 * s, 10 * s + (rad.length - 1) * h, W - 10 * s, 10 * s + rad.length * h), "BILDER"));   // 3.18
         }
     }
 
@@ -2009,6 +2057,7 @@ public class MainActivity extends Activity {
         if (a.equals("OVG:AUTO")) { ovAuto = true; ovManVei = -2; ovGrense = ovAutoGrense; skiltMeny = false; return; }   // 3.12: tilbake til grense fra kartet
         if (a.startsWith("OVG:")) { ovGrense = Integer.parseInt(a.substring(4)); ovAuto = false; ovManVei = ovVeiNr; skiltMeny = false; return; }
         if (a.equals("GIRKART")) { gkApen = true; return; }   // 3.14
+        if (a.equals("BILDER")) { sendBilder(); return; }
         if (a.equals("OVSKILT")) { skiltMeny = !skiltMeny; return; }   // 3.18
         if (a.equals("OVSKAR")) { skarApen = true; skiltMeny = false; return; }
         if (a.equals("SKARLUKK")) { skarApen = false; qrApen = false; return; }
