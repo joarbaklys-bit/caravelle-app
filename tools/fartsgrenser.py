@@ -9,7 +9,7 @@ import json, struct, sys, urllib.request, urllib.parse, re, time, os, subprocess
 _gai = socket.getaddrinfo
 socket.getaddrinfo = lambda h, p, f=0, *a, **k: _gai(h, p, socket.AF_INET, *a, **k)
 
-BBOX = (59.10, 10.30, 60.35, 11.80)   # sor, vest, nord, ost: Sarpsborg - Nannestad, Oslo - Bjorkelangen
+BBOX = (58.90, 9.40, 61.00, 12.30)   # sor, vest, nord, ost: Ostlandet (Oslo, Viken, Vestfold, sor i Innlandet)
 Q = """[out:json][timeout:900][maxsize:2000000000];
 way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street)$"]["maxspeed"](%f,%f,%f,%f);
 out tags geom;""" % BBOX

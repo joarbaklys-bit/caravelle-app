@@ -80,8 +80,8 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.0";
-    static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023;
+    static final String VERSJON = "3.1";
+    static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "STATUS", "PC", "R4" };
     static int sideNr(String n) { for (int i = 0; i < SIDER.length; i++) if (SIDER[i].equals(n)) return i; return 0; }
@@ -91,12 +91,13 @@ public class MainActivity extends Activity {
     SharedPreferences pref;
     WifiManager.MulticastLock lock;
     volatile boolean kjorer = true;
-    DatagramSocket s5020, s5021, s5023;
+    DatagramSocket s5020, s5021, s5023, s5024;
 
     // ---------- data ----------
     final Object laas = new Object();
     volatile String r4Ip, pcIp;
-    volatile long r4T, pcT, stromT, kmT, r4UdpT;
+    volatile long r4T, pcT, stromT, kmT, r4UdpT, r4PcT, fgSendtT, campT, campSpurt;
+    volatile String campTxt = ""; volatile boolean campPaa = false;
     double v = Double.NaN, rpm = Double.NaN, boost = Double.NaN, hp = Double.NaN, nm = Double.NaN, kv = Double.NaN,
             lpm = Double.NaN, lpmSnitt = Double.NaN, last = Double.NaN;
     String gear = "", ghost = "", ghostRaa = "";
@@ -156,6 +157,7 @@ public class MainActivity extends Activity {
         startTraad(new Runnable() { public void run() { lytt(R4_UT); } });
         startTraad(new Runnable() { public void run() { lytt(R4_INN); } });
         startTraad(new Runnable() { public void run() { lytt(STROM); } });
+        startTraad(new Runnable() { public void run() { lytt(R4_PC); } });
         startTraad(new Runnable() { public void run() { leter(); } });
         bleStart();
         ui.post(tikk);
@@ -466,6 +468,11 @@ public class MainActivity extends Activity {
         long n = System.currentTimeMillis();
         if (!idag().equals(ovDato)) { ovDato = idag(); ovDagSek = 0; ovDagKm = 0; }
         if (gpsForsok == 0 || (!gpsPaa && n - gpsForsok > 10000)) { gpsForsok = n; gpsStart(); }
+        if (ovGps && pcIp != null && n - fgSendtT >= 1000) {   // 3.1: fartsgrensen til PC-en (HDMI-skjermen viser skiltet)
+            fgSendtT = n;
+            String vei = ovVei == null ? "" : ovVei.replace("\\", "").replace("\"", "'");
+            sendPc(PC_FG, "{\"k\":\"FG\",\"g\":" + ovAutoGrense + ",\"auto\":" + (ovAuto ? "true" : "false") + ",\"vist\":" + ovGrense + ",\"vei\":\"" + vei + "\"}");
+        }
         double f = fartNaa();
         if (ovSistT == 0) ovSistT = n;
         double dt = (n - ovSistT) / 1000.0; ovSistT = n;
@@ -519,12 +526,12 @@ public class MainActivity extends Activity {
         @Override public void onProviderDisabled(String p) { }
     };
 
-    // Fartsgrenser fra OpenStreetMap, lagt inn i appen ved bygging (Oslo, Romerike og Ostfold)
+    // Fartsgrenser fra OpenStreetMap, lagt inn i appen ved bygging (Ostlandet: Oslo, Viken, Vestfold og sor i Innlandet)
     static class Fartsgrenser {
         volatile boolean klar = false; volatile String feil = "";
         int[] start, navnNr, lat, lon; byte[] fart; String[] navn;
         int[] celleStart, celleSeg; int celler;
-        static final int LA0 = 5850, LO0 = 500, NLA = 200, NLO = 110;   // celler paa 0,01 grad bredde x 0,02 grad lengde
+        static final int LA0 = 5890, LO0 = 470, NLA = 210, NLO = 146;   // 3.1: hele Ostlandet 58,9-61,0 N og 9,4-12,3 O   // celler paa 0,01 grad bredde x 0,02 grad lengde
 
         void last(Context ctx) {
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(ctx.getAssets().open("fartsgrenser.bin"), 65536))) {
@@ -648,12 +655,13 @@ public class MainActivity extends Activity {
             try {
                 if (s == null) {
                     s = lagSokkel(port);
-                    if (port == R4_UT) s5020 = s; else if (port == R4_INN) s5021 = s; else s5023 = s;
+                    if (port == R4_UT) s5020 = s; else if (port == R4_INN) s5021 = s; else if (port == STROM) s5023 = s; else s5024 = s;
                 }
                 DatagramPacket p = new DatagramPacket(buf, buf.length);
                 s.receive(p);
                 String fra = p.getAddress().getHostAddress();
                 String t = new String(p.getData(), 0, p.getLength(), Charset.forName("UTF-8")).trim();
+                if (port == R4_PC) { r4PcT = System.currentTimeMillis(); if (fra != null) settPc(fra); r4Linje(t, null); continue; }   // 3.1: R4-linjer som PC-en sender videre
                 if (port == STROM) { if (t.startsWith("{")) strom(t, fra); continue; }
                 if (mineIp().contains(fra)) continue;
                 if (port == R4_INN) { if (t.startsWith("PC:HB")) settPc(fra); continue; }
@@ -681,7 +689,8 @@ public class MainActivity extends Activity {
     // Sender en kommando til R4: direkte til R4-ens adresse og som kringkasting (R4 utfoerer den bare en gang)
     void send(final String kmd, final boolean vis) {
         if (vis) settMelding("Sendt: " + kmd);
-        if (bleKlar && (r4UdpT == 0 || System.currentTimeMillis() - r4UdpT > 15000)) { bleSkriv(kmd); if (vis) settMelding("Sendt via Bluetooth: " + kmd); return; }
+        boolean viaPc = r4PcT != 0 && System.currentTimeMillis() - r4PcT < 15000;   // 3.1: PC-en sender videre til R4 over USB
+        if (bleKlar && !viaPc && (r4UdpT == 0 || System.currentTimeMillis() - r4UdpT > 15000)) { bleSkriv(kmd); if (vis) settMelding("Sendt via Bluetooth: " + kmd); return; }
         startTraad(new Runnable() {
             public void run() {
                 try {
@@ -690,10 +699,27 @@ public class MainActivity extends Activity {
                     byte[] b = kmd.getBytes("US-ASCII");
                     if (r4Ip != null) try { s.send(new DatagramPacket(b, b.length, InetAddress.getByName(r4Ip), R4_INN)); } catch (Exception ignored) { }
                     for (InetAddress a : kringkast()) try { s.send(new DatagramPacket(b, b.length, a, R4_INN)); } catch (Exception ignored) { }
+                    String pc = pcIp; if (pc != null) try { s.send(new DatagramPacket(b, b.length, InetAddress.getByName(pc), PC_KMD)); } catch (Exception ignored) { }
                     s.close();
                 } catch (Exception ignored) { }
             }
         });
+    }
+
+    // 3.1: liten pakke til PC-en (fartsgrensen)
+    void sendPc(final int port, final String t) {
+        final String ip = pcIp; if (ip == null) return;
+        startTraad(new Runnable() {
+            public void run() {
+                try { DatagramSocket s = new DatagramSocket(); byte[] b = t.getBytes("UTF-8"); s.send(new DatagramPacket(b, b.length, InetAddress.getByName(ip), port)); s.close(); } catch (Exception ignored) { }
+            }
+        });
+    }
+    void campSjekk() {
+        long n = System.currentTimeMillis();
+        if (n - campSpurt < 30000) return;
+        campSpurt = n;
+        send("CAMPING", false);
     }
 
     void settMelding(String m) { synchronized (laas) { melding = m; meldingT = System.currentTimeMillis(); } }
@@ -713,6 +739,7 @@ public class MainActivity extends Activity {
         if (fra == null) r4T = System.currentTimeMillis();
         else if (t.contains(">>>") || t.startsWith("KUPETEMP") || t.startsWith("UTETEMP")) settR4(fra);
         long n = System.currentTimeMillis();
+        { int ci = t.indexOf(">>> CAMPING: "); if (ci >= 0) { String x = t.substring(ci + 13).replace("<<<", "").trim(); campTxt = x; campPaa = x.startsWith("PAA"); campT = n; } }
         synchronized (laas) {
             Matcher m;
             if ((m = P_KM.matcher(t)).find()) {
@@ -959,7 +986,7 @@ public class MainActivity extends Activity {
         // ----- KJOER (3.0: stor rund fartsmaaler, gir under, fliser paa sidene) -----
         void topplinje(Canvas c, String midt) {
             Calendar k = Calendar.getInstance();
-            tekst(c, String.format(Locale.US, "%02d:%02d", k.get(Calendar.HOUR_OF_DAY), k.get(Calendar.MINUTE)), 22 * s, 30 * s, 24, TEKST, Paint.Align.LEFT, true);
+            tekst(c, String.format(Locale.US, "%02d:%02d", k.get(Calendar.HOUR_OF_DAY), k.get(Calendar.MINUTE)), 22 * s, 34 * s, 30, GULL, Paint.Align.LEFT, true);   // 3.1: storre klokke
             if (midt != null) tekst(c, midt, W / 2, 28 * s, 14, ORANSJE, Paint.Align.CENTER, true);
             float x = W - 22 * s;
             String u = Double.isNaN(ute) ? "" : "ute " + fmt(ute, 0) + "\u00b0";
@@ -1235,6 +1262,12 @@ public class MainActivity extends Activity {
                 tekst(c, tl[i][0], ds.left + k3 * (i + 0.5f), ky + 20 * s, 12, DEMP, Paint.Align.CENTER, true);
             }
             tekst(c, forkort(dslTxt, 60) + (dslT > 0 ? "  (" + siden(dslT) + ")" : ""), ds.centerX(), ky + 46 * s, 12, DEMP, Paint.Align.CENTER, false);
+            campSjekk();   // 3.1: CAMPING - ingen 2-timers grense paa Kinavarmeren
+            { float cy = ky + 58 * s, ch = Math.min(40 * s, (by - bh * 0.7f - 16 * s) - cy);
+              if (ch > 18 * s) {
+                  valg(c, new RectF(ds.left + 12 * s, cy, ds.centerX() - 4 * s, cy + ch), campPaa ? "CAMPING P\u00c5" : "CAMPING (7 DAGER)", campPaa, "CAMPING");
+                  tekst(c, campT == 0 ? "uten camping: av etter 2 t" : forkort(campPaa ? campTxt : "av \u00b7 sl\u00e5s av etter 2 t", 34), ds.centerX() + 8 * s, cy + ch * 0.62f, 12, campPaa ? GULL : DEMP, Paint.Align.LEFT, false);
+              } }
             float bw2 = (ds.width() - 36 * s) / 2;
             knapp(c, new RectF(ds.left + 12 * s, by, ds.left + 12 * s + bw2, by + bh), "START", GRONN, "DIESEL:START");
             knapp(c, new RectF(ds.right - 12 * s - bw2, by, ds.right - 12 * s, by + bh), "STOPP", ROED, "DIESEL:STOP");
@@ -1369,6 +1402,7 @@ public class MainActivity extends Activity {
                     { "PC / NODE-RED", pcIp == null ? "ikke funnet" : pcIp, fersk(pcT, 20000) ? "OK" : "AV" },
                     { "LIVE-DATA FRA PC", fersk(stromT, 3000) ? "5 pakker i sekundet" : (stromT == 0 ? "ingen enn\u00e5" : "sist for " + siden(stromT)), fersk(stromT, 3000) ? "OK" : "AV" },
                     { "KKL (motordata)", fersk(stromT, 3000) && !Double.isNaN(hp) ? "effekt og boost kommer" : "ingen motordata", fersk(stromT, 3000) && !Double.isNaN(hp) ? "OK" : "AV" },
+                    { "R4 VIA PC", fersk(r4PcT, 15000) ? "PC-en sender R4-data og kommandoer videre (USB)" : (r4PcT == 0 ? "ingen enn\u00e5" : "sist for " + siden(r4PcT)), fersk(r4PcT, 15000) ? "OK" : "AV" },
                     { "KILOMETER FRA R4", kmT == 0 ? "ingen enn\u00e5" : "sist for " + siden(kmT), fersk(kmT, 60000) ? "OK" : "AV" },
                     { "KINAVARMER", dslT == 0 ? "ikke sjekket" : forkort(dslTxt, 50), dslT == 0 ? "?" : (dslGaar ? "G\u00c5R" : "AV") },
                     { "VARSLER", varsler.isEmpty() ? "ingen" : varsler.replace("!", "").replace("|", ", "), varsler.isEmpty() ? "OK" : "!" },
@@ -1398,6 +1432,7 @@ public class MainActivity extends Activity {
         if (a.equals("TNAA")) { Calendar k = Calendar.getInstance(); tStart = ((k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE) + 15 + 4) / 5 * 5) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
         if (a.startsWith("TM:")) { tKjor = Integer.parseInt(a.substring(3)); pref.edit().putInt("tKjor", tKjor).apply(); return; }
         if (a.equals("TSETT")) { timerSett(); return; }
+        if (a.equals("CAMPING")) { send(campPaa ? "CAMPING:AV" : "CAMPING=7", true); ui.postDelayed(new Runnable() { public void run() { campSpurt = 0; campSjekk(); } }, 1800); return; }
         if (a.equals("TAVBRYT")) { timerSerie(":CANCEL", "Avbryter timer ..."); return; }
         if (a.equals("TSJEKK")) { tSpurt = 0; timerSjekk(); return; }
         if (a.equals("FINN")) { r4T = 0; send("WIFI", false); settMelding("Leter etter R4 ..."); return; }
