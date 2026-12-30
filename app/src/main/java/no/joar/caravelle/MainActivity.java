@@ -81,7 +81,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.18";
+    static final String VERSJON = "3.19";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -150,6 +150,17 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle b) {
+        final Thread.UncaughtExceptionHandler gml = Thread.getDefaultUncaughtExceptionHandler();   // 3.19: husk siste krasj
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            public void uncaughtException(Thread th, Throwable e) {
+                try {
+                    java.io.StringWriter sw = new java.io.StringWriter(); e.printStackTrace(new java.io.PrintWriter(sw));
+                    String st = sw.toString(); if (st.length() > 1500) st = st.substring(0, 1500);
+                    getSharedPreferences("caravelle", MODE_PRIVATE).edit().putString("krasj", new java.text.SimpleDateFormat("dd.MM HH:mm", Locale.US).format(new java.util.Date()) + " " + st).commit();
+                } catch (Throwable ignored) { }
+                if (gml != null) gml.uncaughtException(th, e);
+            }
+        });
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         pref = getSharedPreferences("caravelle", MODE_PRIVATE);
@@ -671,6 +682,17 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT < 23) return true;
         return checkSelfPermission("android.permission.ACCESS_FINE_LOCATION") == PackageManager.PERMISSION_GRANTED;
     }
+    // 3.19: GPS-tjenesten startes bare naar appen er synlig (ellers stenger Android appen)
+    boolean synlig = false, gpsTjeneste = false;
+    void gpsTjenesteStart() {
+        if (gpsTjeneste || !synlig || !lovPos() || !hasWindowFocus()) return;
+        try {
+            Intent gi = new Intent(this, GpsTjeneste.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(gi); else startService(gi);
+            gpsTjeneste = true;
+        } catch (Throwable e) { gpsTjeneste = true; pref.edit().putString("krasj", "GPS-tjeneste: " + e).apply(); }
+    }
+    @Override protected void onPause() { super.onPause(); synlig = false; }
     @SuppressWarnings("MissingPermission")
     void gpsStart() {
         if (gpsPaa || !lovPos()) return;
@@ -679,10 +701,7 @@ public class MainActivity extends Activity {
             if (lm == null) return;
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsLytter, Looper.getMainLooper());
             gpsPaa = true;
-            try {   // 3.18: forgrunnstjeneste, saa GPS-en ikke stopper naar CarPlay ligger oeverst
-                Intent gi = new Intent(this, GpsTjeneste.class);
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(gi); else startService(gi);
-            } catch (Exception ignored) { }
+            gpsTjenesteStart();
         } catch (Exception e) { gpsPaa = false; }
     }
     final LocationListener gpsLytter = new LocationListener() {
@@ -2038,6 +2057,7 @@ public class MainActivity extends Activity {
                     { "KINAVARMER", dslT == 0 ? "ikke sjekket" : forkort(dslTxt, 50), dslT == 0 ? "?" : (dslGaar ? "G\u00c5R" : "AV") },
                     { "VARSLER", varsler.isEmpty() ? "ingen" : varsler.replace("!", "").replace("|", ", "), varsler.isEmpty() ? "OK" : "!" },
                     { "GPS", gpsT == 0 ? (gpsPaa ? "ingen posisjon enn\u00e5" : "GPS ikke startet (tillatelse?)") : (fersk(gpsT, 6000) ? "posisjon" + (gpsNoy >= 0 ? " \u00b1" + Math.round(gpsNoy) + " m" : "") + (gpsSat >= 0 ? " \u00b7 " + gpsSat + " satellitter" : "") + (ovAutoGrense > 0 ? " \u00b7 " + (ovVei.isEmpty() ? "vei" : ovVei) + " " + ovAutoGrense : "") : "sist posisjon for " + siden(gpsT)), fersk(gpsT, 6000) ? "OK" : "AV" },
+                    { "SISTE KRASJ", pref.getString("krasj", "").isEmpty() ? "ingen" : forkort(pref.getString("krasj", "").replace("\n", " ").replace("\t", ""), 110), pref.getString("krasj", "").isEmpty() ? "OK" : "?" },   // 3.19
                     { "AUTOSTART", autostartOk() ? "starter av seg selv n\u00e5r radioen sl\u00e5s p\u00e5" : "trykk her og tillat \u00abvis over andre apper\u00bb", autostartOk() ? "OK" : "AV" },
                     { "APPEN", "Caravelle " + VERSJON + "  \u00b7  trykk her: SEND SIDER TIL PC" + (bildeTxt.isEmpty() ? "" : "  (" + bildeTxt + ")"), "OK" } };
             float h = (H - 20 * s) / rad.length;
@@ -2233,6 +2253,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        synlig = true;
+        ui.postDelayed(new Runnable() { public void run() { gpsTjenesteStart(); } }, 2500);   // 3.19: bare naar appen synes
         ui.postDelayed(new Runnable() { public void run() { wifiSjekk(); } }, 1500);   // 3.9
     }
 
