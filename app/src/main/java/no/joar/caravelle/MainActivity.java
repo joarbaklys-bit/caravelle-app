@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.3";
+    static final String VERSJON = "3.4";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -106,7 +106,8 @@ public class MainActivity extends Activity {
     int[] snX = new int[400], snY = new int[400]; int snLen = 0, snDx = 1, snDy = 0, snNyDx = 1, snNyDy = 0, snMatX, snMatY, snPoeng = 0, snBest = 0;
     boolean snLever = false; long snT = 0; final java.util.Random rnd = new java.util.Random();
     static final int SN_B = 24, SN_H = 14;
-    int treFase = 0; long treT = 0, treGront = 0; double treSist = Double.NaN, treBest = 0; boolean treRodt = false;
+    int treFase = 0; long treT = 0, treGront = 0; double treSist = Double.NaN, treBest = 0, treEtterGul = Double.NaN; boolean treRodt = false;
+    int treRoll = 50;   // 3.4: rollout i ms - bilen bruker litt tid paa aa rulle ut av lyset, saa man slipper foer groent
     double v = Double.NaN, rpm = Double.NaN, boost = Double.NaN, hp = Double.NaN, nm = Double.NaN, kv = Double.NaN,
             lpm = Double.NaN, lpmSnitt = Double.NaN, last = Double.NaN;
     String gear = "", ghost = "", ghostRaa = "";
@@ -722,7 +723,7 @@ public class MainActivity extends Activity {
     void rekHent() {
         rB100 = pref.getFloat("rB100", 0); rB60 = pref.getFloat("rB60", 0); rTopp = pref.getFloat("rTopp", 0);
         rBoost = pref.getFloat("rBoost", 0); rHp = pref.getFloat("rHp", 0);
-        snBest = pref.getInt("snBest", 0); treBest = pref.getFloat("treBest", 0);
+        snBest = pref.getInt("snBest", 0); treBest = pref.getFloat("treBest", 0); treRoll = pref.getInt("treRoll", 50);
     }
     void rekLagre() {
         pref.edit().putFloat("rB100", (float) rB100).putFloat("rB60", (float) rB60).putFloat("rTopp", (float) rTopp)
@@ -790,13 +791,17 @@ public class MainActivity extends Activity {
         // juletre: tre gule med 0,5 s mellom, saa groent (som bracket racing, full tree)
         if (treFase >= 1 && treFase <= 3 && n - treT >= 500) { treFase++; treT = n; if (treFase == 4) treGront = n; }
     }
+    // 3.4: som paa stripa: reaksjon = (trykk + rollout) - groent. Full tree: 0,5 s fra siste gule til groent.
     void treTrykk() {
         long n = System.currentTimeMillis();
-        if (treFase == 0 || treFase == 5) { treFase = 1; treT = n + 1000; treRodt = false; treSist = Double.NaN; return; }   // starter om 1 s
-        double r = (n - (treFase == 4 ? treGront : (treT + (4 - treFase) * 500L))) / 1000.0;
-        if (treFase < 4) { treRodt = true; treSist = r; treFase = 5; settMelding("R\u00d8DT LYS! " + String.format(Locale.US, "%.3f", r).replace('.', ',') + " s for tidlig"); return; }
-        treSist = r; treFase = 5;
-        if (treBest <= 0 || r < treBest) { treBest = r; pref.edit().putFloat("treBest", (float) r).apply(); settMelding("NY REKORD REAKSJON: " + String.format(Locale.US, "%.3f", r).replace('.', ',') + " s"); }
+        if (treFase == 0 || treFase == 5) { treFase = 1; treT = n + 1000; treRodt = false; treSist = Double.NaN; treEtterGul = Double.NaN; return; }   // starter om 1 s
+        long gront = treFase == 4 ? treGront : treT + (4 - treFase) * 500L;
+        double r = (n + treRoll - gront) / 1000.0;
+        treEtterGul = (n - (gront - 500)) / 1000.0;
+        treSist = r; treFase = 5; treRodt = r < 0;
+        String rt = String.format(Locale.US, "%.3f", Math.abs(r)).replace('.', ',');
+        if (treRodt) { settMelding("R\u00d8DT LYS! -" + rt + " s"); return; }
+        if (treBest <= 0 || r < treBest) { treBest = r; pref.edit().putFloat("treBest", (float) r).apply(); settMelding("NY REKORD REAKSJON: " + rt + " s"); }
     }
 
     // 3.1: liten pakke til PC-en (fartsgrensen)
@@ -1576,6 +1581,11 @@ public class MainActivity extends Activity {
                 float ox = W * 0.48f;
                 tekst(c, Double.isNaN(treSist) ? "\u2013" : String.format(Locale.US, "%.3f", treSist).replace('.', ','), ox, y0 + 70 * s, 64, treRodt ? ROED : TEKST, Paint.Align.LEFT, true);
                 tekst(c, treRodt ? "R\u00d8DT LYS \u2013 for tidlig" : "REAKSJONSTID (s)  \u00b7  0,000 er perfekt", ox, y0 + 98 * s, 15, DEMP, Paint.Align.LEFT, false);
+                if (!Double.isNaN(treEtterGul)) tekst(c, "slapp " + String.format(Locale.US, "%.3f", treEtterGul).replace('.', ',') + " s etter siste gule", ox, y0 + 160 * s, 15, DEMP, Paint.Align.LEFT, false);
+                float ry2 = y0 + 176 * s, rk = 52 * s;
+                tekst(c, "ROLLOUT " + String.format(Locale.US, "%.3f", treRoll / 1000.0).replace('.', ',') + " s", ox + 2 * rk + 24 * s, ry2 + rk * 0.62f, 18, TEKST, Paint.Align.LEFT, true);
+                knapp(c, new RectF(ox, ry2, ox + rk, ry2 + rk), "\u2212", BLAA, "TREROLL:-5");
+                knapp(c, new RectF(ox + rk + 10 * s, ry2, ox + 2 * rk + 10 * s, ry2 + rk), "+", BLAA, "TREROLL:5");
                 tekst(c, "Beste: " + (treBest > 0 ? String.format(Locale.US, "%.3f", treBest).replace('.', ',') + " s" : "\u2013"), ox, y0 + 130 * s, 20, GULL, Paint.Align.LEFT, true);
                 String knt = treFase == 0 || treFase == 5 ? "START TREET" : "GASS!";
                 knapp(c, new RectF(ox, H - 150 * s, W - 14 * s, H - 14 * s), knt, treFase == 0 || treFase == 5 ? BLAA : GRONN, "TRE");
@@ -1627,6 +1637,7 @@ public class MainActivity extends Activity {
         if (a.equals("SN:START")) { if (!snLever) snStart(); return; }
         if (a.startsWith("SN:")) { char d = a.charAt(3); if (d == 'U') { snNyDx = 0; snNyDy = -1; } else if (d == 'D') { snNyDx = 0; snNyDy = 1; } else if (d == 'L') { snNyDx = -1; snNyDy = 0; } else if (d == 'R') { snNyDx = 1; snNyDy = 0; } return; }
         if (a.equals("TRE")) { treTrykk(); return; }
+        if (a.startsWith("TREROLL:")) { treRoll = Math.max(0, Math.min(400, treRoll + Integer.parseInt(a.substring(8)))); pref.edit().putInt("treRoll", treRoll).apply(); return; }
         if (a.equals("CAMPING")) { send(campPaa ? "CAMPING:AV" : "CAMPING=7", true); ui.postDelayed(new Runnable() { public void run() { campSpurt = 0; campSjekk(); } }, 1800); return; }
         if (a.equals("TAVBRYT")) { timerSerie(":CANCEL", "Avbryter timer ..."); return; }
         if (a.equals("TSJEKK")) { tSpurt = 0; timerSjekk(); return; }
