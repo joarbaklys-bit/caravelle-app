@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.11";
+    static final String VERSJON = "3.12";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -1263,8 +1263,9 @@ public class MainActivity extends Activity {
             boolean autoOk = ovAuto && ovAutoGrense > 0;
             tekst(c, autoOk ? "\u25cf AUTO" : "MANUELL", hx - 16 * s, ky, 13, autoOk ? GRONN : GUL, Paint.Align.RIGHT, true);
             int[] gr = { 30, 40, 50, 60, 70, 80, 90, 110 };
-            float bw = (hx - 16 * s - 22 * s - 7 * 8 * s) / 8f, bh = Math.min(54 * s, (bunn - ky) * 0.3f);
-            for (int i = 0; i < gr.length; i++) valg(c, new RectF(22 * s + i * (bw + 8 * s), ky + 10 * s, 22 * s + i * (bw + 8 * s) + bw, ky + 10 * s + bh), "" + gr[i], g == gr[i], "OVG:" + gr[i]);
+            float bw = (hx - 16 * s - 22 * s - 8 * 8 * s) / 9f, bh = Math.min(54 * s, (bunn - ky) * 0.3f);
+            for (int i = 0; i < gr.length; i++) valg(c, new RectF(22 * s + i * (bw + 8 * s), ky + 10 * s, 22 * s + i * (bw + 8 * s) + bw, ky + 10 * s + bh), "" + gr[i], !ovAuto && g == gr[i], "OVG:" + gr[i]);
+            valg(c, new RectF(22 * s + 8 * (bw + 8 * s), ky + 10 * s, 22 * s + 8 * (bw + 8 * s) + bw, ky + 10 * s + bh), "AUTO", ovAuto, "OVG:AUTO");   // 3.12
             // turtall
             RectF tr = new RectF(22 * s, bunn - 74 * s, hx - 16 * s, bunn);
             kort(c, tr, KANT);
@@ -1685,6 +1686,7 @@ public class MainActivity extends Activity {
     // ---------- handlinger ----------
     void handling(String a) {
         if (a.startsWith("TUR:")) { turValg = a.substring(4); return; }
+        if (a.equals("OVG:AUTO")) { ovAuto = true; ovManVei = -2; ovGrense = ovAutoGrense; return; }   // 3.12: tilbake til grense fra kartet
         if (a.startsWith("OVG:")) { ovGrense = Integer.parseInt(a.substring(4)); ovAuto = false; ovManVei = ovVeiNr; return; }
         if (a.equals("OVNY")) { ovMyke = 0; ovStarter = 0; ovHard = 0; ovOktSek = 0; ovLagre(); settMelding("Ny \u00f8kt startet"); return; }
         if (a.startsWith("TV:")) { tVarmer = a.substring(3); pref.edit().putString("tVarmer", tVarmer).apply(); return; }

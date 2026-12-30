@@ -10,8 +10,8 @@ android {
         applicationId 'no.joar.caravelle'
         minSdk 21
         targetSdk 34
-        versionCode 18
-        versionName '3.11'
+        versionCode 19
+        versionName '3.12'
     }
 
     buildTypes {
