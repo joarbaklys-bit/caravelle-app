@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.14";
+    static final String VERSJON = "3.15";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -1352,7 +1352,7 @@ public class MainActivity extends Activity {
             boolean raad = !rad[1].isEmpty();
             p.setStyle(Paint.Style.FILL); p.setColor(raad ? Color.rgb(20, 11, 4) : KORT); c.drawRoundRect(gk, 24 * s, 24 * s, p);
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(raad ? ORANSJE : KANT); c.drawRoundRect(gk, 24 * s, 24 * s, p);
-            tekst(c, "GIR N\u00c5", gk.centerX(), gk.top + 30 * s, 16, GUL, Paint.Align.CENTER, true);
+            tekst(c, "GIR", gk.centerX(), gk.top + 30 * s, 16, GUL, Paint.Align.CENTER, true);
             knapper.add(new Knapp(gk, "GIRKART"));   // 3.14: trykk paa giret = girkartet
             tekst(c, "trykk for girkart", gk.centerX(), gk.top + 48 * s, 11, DEMP, Paint.Align.CENTER, false);
             float gsz = Math.min(gk.height() * 0.5f, gk.width() * 0.6f);
