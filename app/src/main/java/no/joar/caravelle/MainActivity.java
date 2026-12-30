@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.16";
+    static final String VERSJON = "3.17";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -913,7 +913,14 @@ public class MainActivity extends Activity {
 
     static double tall(String s) { try { return Double.parseDouble(s); } catch (Exception e) { return Double.NaN; } }
 
+    int dslAutoStart = 0;   // 3.17: START sendes en gang til av seg selv hvis varmeren bare vaaknet
     void r4Linje(String t, String fra) {
+        if (t.contains("DIESEL START:") && (t.contains("START SENDT, MEN") || t.contains("FORBINDELSEN BRUTT ETTER START")) && dslAutoStart < 1) {
+            dslAutoStart++;
+            final String kmd = "DIESEL:START";
+            ui.postDelayed(new Runnable() { public void run() { send(kmd, true); } }, 3000);
+            settMelding("Kinavarmeren v\u00e5knet \u2013 sender START en gang til");
+        }
         if (fra == null) r4T = System.currentTimeMillis();
         else if (t.contains(">>>") || t.startsWith("KUPETEMP") || t.startsWith("UTETEMP")) settR4(fra);
         long n = System.currentTimeMillis();
@@ -1854,6 +1861,7 @@ public class MainActivity extends Activity {
         if (a.equals("TAVBRYT")) { timerSerie(":CANCEL", "Avbryter timer ..."); return; }
         if (a.equals("TSJEKK")) { tSpurt = 0; timerSjekk(); return; }
         if (a.equals("FINN")) { r4T = 0; send("WIFI", false); settMelding("Leter etter R4 ..."); return; }
+        if (a.equals("DIESEL:START")) dslAutoStart = 0;
         send(a, true);
         if (a.startsWith("DIESEL:")) settMelding("Sendt til Kinavarmeren via R4 (Bluetooth tar 20\u2013100 s)");
     }
