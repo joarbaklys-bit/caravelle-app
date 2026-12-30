@@ -1054,6 +1054,8 @@ public class MainActivity extends Activity {
 
     static double tall(String s) { try { return Double.parseDouble(s); } catch (Exception e) { return Double.NaN; } }
 
+    volatile long tidKorr = 0; volatile boolean tidKjent = false;   // 3.19: radioen tror klokka er 02:00 etter oppstart
+    Calendar naaKal() { Calendar k = Calendar.getInstance(); if (tidKorr != 0) k.setTimeInMillis(System.currentTimeMillis() + tidKorr); return k; }
     String wbBuss = ""; long wbBussT = 0;   // 3.18: Webasto-status fra bussen (R4 v33)
     int dslAutoStart = 0;   // 3.17: START sendes en gang til av seg selv hvis varmeren bare vaaknet
     void r4Linje(String t, String fra) {
@@ -1121,6 +1123,7 @@ public class MainActivity extends Activity {
                 stromT = System.currentTimeMillis();
                 v = jd(o, "v"); rpm = jd(o, "rpm"); boost = jd(o, "boost"); hp = jd(o, "hp"); nm = jd(o, "nm");
                 kv = jd(o, "kv"); lpm = jd(o, "lpm"); lpmSnitt = jd(o, "lpmSnitt"); last = jd(o, "last"); gl = jd(o, "gl");
+                { double pt = jd(o, "t"); if (!Double.isNaN(pt) && pt > 1.7e12) { long kr = (long) pt - System.currentTimeMillis(); tidKorr = Math.abs(kr) > 90000 ? kr : 0; tidKjent = true; } }   // 3.19: PC-ens klokke
                 gear = o.optString("gear", "");
                 // 2.3: girforslaget vises bare naar det er tydelig, som paa HDMI-skjermen (KJORECOMPUTER 1)
                 String gr = o.optString("ghost", ""); gop = jd(o, "gop");
@@ -1349,7 +1352,7 @@ public class MainActivity extends Activity {
 
         // ----- KJOER (3.0: stor rund fartsmaaler, gir under, fliser paa sidene) -----
         void topplinje(Canvas c, String midt) {
-            Calendar k = Calendar.getInstance();
+            Calendar k = naaKal();   // 3.19
             tekst(c, String.format(Locale.US, "%02d:%02d", k.get(Calendar.HOUR_OF_DAY), k.get(Calendar.MINUTE)), 22 * s, 34 * s, 30, GULL, Paint.Align.LEFT, true);   // 3.1: storre klokke
             if (midt != null) tekst(c, midt, W / 2, 28 * s, 14, ORANSJE, Paint.Align.CENTER, true);
             float x = W - 22 * s;
@@ -1938,8 +1941,9 @@ public class MainActivity extends Activity {
         // ----- 3.2: VELKOMST -----
         void velkomst(Canvas c) {
             p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(242, 0, 0, 0)); c.drawRect(0, 0, W, H, p);
-            int t = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-            String hilsen = t >= 5 && t < 10 ? "GOD MORGEN" : (t < 18 && t >= 10 ? "GOD DAG" : (t >= 18 && t < 23 ? "GOD KVELD" : "GOD NATT"));
+            Calendar kk = naaKal(); int t = kk.get(Calendar.HOUR_OF_DAY);
+            boolean usikker = !tidKjent && kk.get(Calendar.YEAR) < 2026;
+            String hilsen = usikker ? "HEI" : t >= 5 && t < 10 ? "GOD MORGEN" : (t < 18 && t >= 10 ? "GOD DAG" : (t >= 18 && t < 23 ? "GOD KVELD" : "GOD NATT"));
             tekst(c, hilsen + ", JOAR", W / 2, H * 0.30f, 46, TEKST, Paint.Align.CENTER, true);
             p.setStyle(Paint.Style.FILL); p.setColor(ORANSJE); c.drawRect(W / 2 - 60 * s, H * 0.34f, W / 2 + 60 * s, H * 0.34f + 3 * s, p);
             String l1 = (Double.isNaN(ute) ? "" : "Ute " + fmt(ute, 0) + "\u00b0" + (ute <= 3 ? "  \u2744 mulig glatt" : "")) + (Double.isNaN(kupe) ? "" : "   \u00b7   kup\u00e9 " + fmt(kupe, 0) + "\u00b0");
