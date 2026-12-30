@@ -20,6 +20,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.ParcelUuid;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -80,7 +81,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.17";
+    static final String VERSJON = "3.18";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -234,6 +235,7 @@ public class MainActivity extends Activity {
 
     void visSide(int s) {
         side = s;
+        gkApen = false; skarApen = false; qrApen = false; skiltMeny = false;   // 3.18: lukk sider som ligger oppaa
         if (SIDER[s].equals("TIMER")) timerSjekk();
         pref.edit().putInt("side", s).apply();
         for (int i = 0; i < nav.size(); i++) {
@@ -315,6 +317,7 @@ public class MainActivity extends Activity {
             try {
                 String[] bt = bleTillatelser(); String[] alle = java.util.Arrays.copyOf(bt, bt.length + 1);
                 alle[bt.length] = "android.permission.ACCESS_FINE_LOCATION";
+                if (Build.VERSION.SDK_INT >= 33) { alle = java.util.Arrays.copyOf(alle, alle.length + 1); alle[alle.length - 1] = "android.permission.POST_NOTIFICATIONS"; }   // 3.18: varselet for GPS-tjenesten
                 requestPermissions(alle, 77);
             } catch (Exception ignored) { }
         }
@@ -465,6 +468,31 @@ public class MainActivity extends Activity {
     final Fartsgrenser ovFg = new Fartsgrenser();
     LocationManager lm; boolean gpsPaa = false; long gpsForsok = 0;
     int ovKandidat = 0, ovKandAnt = 0;
+    // 3.18: poeng for oekta (pluss for god kjoering, minus for feil)
+    int ovRolig = 0, ovGirOk = 0, ovKvelt = 0; double ovGronnSek = 0, ovOktKm = 0;
+    long ovFristT = 0; int ovForrigeGrense = 0; double ovFartMaks = 0; boolean ovStoppTalt = true;
+    String ovGhostMaal = ""; long ovGhostT = 0; long ovKveltKandT = 0; double ovSisteRpm = 0;
+    String ovHend = ""; long ovHendT = 0; int ovGronnMinSist = 0, ovOverSist = 0;
+    void hend(String x) { ovHend = x; ovHendT = System.currentTimeMillis(); }
+    boolean skiltMeny = false, skarApen = false, qrApen = false; long ovOvSendtT = 0;
+    int ovPoeng() {
+        int pluss = ovMyke * 3 + ovRolig * 2 + ovGirOk * 2 + (int) (ovGronnSek / 60);
+        int minus = ovHard * 10 + ovKvelt * 5 + ovTurt * 5 + (int) (ovFortSek / 5);
+        return pluss - minus;
+    }
+    // siste oekter: "dato|km|min|poeng;..."
+    void ovArkiver() {
+        if (ovOktSek < 60) return;
+        Calendar k = Calendar.getInstance();
+        String d = String.format(Locale.US, "%02d.%02d %02d:%02d", k.get(Calendar.DAY_OF_MONTH), k.get(Calendar.MONTH) + 1, k.get(Calendar.HOUR_OF_DAY), k.get(Calendar.MINUTE));
+        String ny = d + "|" + String.format(Locale.US, "%.1f", ovOktKm) + "|" + (int) (ovOktSek / 60) + "|" + ovPoeng();
+        String gml = pref.getString("ovArkiv", "");
+        String[] dl = gml.isEmpty() ? new String[0] : gml.split(";");
+        StringBuilder b = new StringBuilder(ny);
+        for (int i = 0; i < dl.length && i < 9; i++) b.append(';').append(dl[i]);
+        int best = Math.max(pref.getInt("ovBest", Integer.MIN_VALUE), ovPoeng());
+        pref.edit().putString("ovArkiv", b.toString()).putInt("ovBest", best).apply();
+    }
 
     static String idag() { Calendar k = Calendar.getInstance(); return k.get(Calendar.YEAR) + "-" + k.get(Calendar.DAY_OF_YEAR); }
     void ovLast() {
@@ -472,6 +500,7 @@ public class MainActivity extends Activity {
         if (ovDato.equals(idag())) { ovDagSek = pref.getFloat("ovDagSek", 0); ovDagKm = pref.getFloat("ovDagKm", 0); }
         else { ovDato = idag(); ovDagSek = 0; ovDagKm = 0; }
         ovMyke = pref.getInt("ovMyke", 0); ovStarter = pref.getInt("ovStarter", 0); ovHard = pref.getInt("ovHard", 0); ovTurt = pref.getInt("ovTurt", 0); ovFortSek = pref.getFloat("ovFortSek", 0); ovOktSek = pref.getFloat("ovOktSek", 0);
+        ovRolig = pref.getInt("ovRolig", 0); ovGirOk = pref.getInt("ovGirOk", 0); ovKvelt = pref.getInt("ovKvelt", 0); ovGronnSek = pref.getFloat("ovGronnSek", 0); ovOktKm = pref.getFloat("ovOktKm", 0); ovGronnMinSist = (int) (ovGronnSek / 60); ovOverSist = (int) (ovFortSek / 5);
         gkLes();
         startTraad(new Runnable() { public void run() { ovFg.last(MainActivity.this); } });
     }
@@ -501,7 +530,8 @@ public class MainActivity extends Activity {
     int gkRpm(int g, int i) { return GK_PROF[gkMod][i] + girK[g - 1][i]; }
     void ovLagre() {
         pref.edit().putString("ovDato", ovDato).putFloat("ovDagSek", (float) ovDagSek).putFloat("ovDagKm", (float) ovDagKm)
-                .putInt("ovMyke", ovMyke).putInt("ovStarter", ovStarter).putInt("ovHard", ovHard).putInt("ovTurt", ovTurt).putFloat("ovFortSek", (float) ovFortSek).putFloat("ovOktSek", (float) ovOktSek).apply();
+                .putInt("ovMyke", ovMyke).putInt("ovStarter", ovStarter).putInt("ovHard", ovHard).putInt("ovTurt", ovTurt).putFloat("ovFortSek", (float) ovFortSek).putFloat("ovOktSek", (float) ovOktSek)
+                .putInt("ovRolig", ovRolig).putInt("ovGirOk", ovGirOk).putInt("ovKvelt", ovKvelt).putFloat("ovGronnSek", (float) ovGronnSek).putFloat("ovOktKm", (float) ovOktKm).apply();
     }
     double fartNaa() {
         long n = System.currentTimeMillis();
@@ -517,7 +547,7 @@ public class MainActivity extends Activity {
         // 3.11: ingen ny GPS-posisjon paa 6 s -> ikke vis en gammel grense som om den gjelder
         if (gpsT != 0 && n - gpsT > 6000 && ovAutoGrense != 0) { ovAutoGrense = 0; ovVeiNr = -1; if (ovAuto) ovGrense = 0; }
         if (pcIp != null && n - gkSendtT >= 20000) gkSend();   // 3.14: girkartet hvert 20. sekund
-        if (ovGps && pcIp != null && n - fgSendtT >= 1000) {   // 3.1: fartsgrensen til PC-en (HDMI-skjermen viser skiltet)
+        if (pcIp != null && n - fgSendtT >= 1000) {   // 3.18: sendes alltid, ogsaa uten GPS (grense valgt for haand)   // 3.1: fartsgrensen til PC-en (HDMI-skjermen viser skiltet)
             fgSendtT = n;
             String vei = ovVei == null ? "" : ovVei.replace("\\", "").replace("\"", "'");
             sendPc(PC_FG, "{\"k\":\"FG\",\"g\":" + ovAutoGrense + ",\"auto\":" + (ovAuto ? "true" : "false") + ",\"vist\":" + ovGrense + ",\"vei\":\"" + vei + "\"" + (Double.isNaN(gpsLat) ? "" : String.format(Locale.US, ",\"la\":%.6f,\"lo\":%.6f", gpsLat, gpsLon)) + "}");
@@ -525,25 +555,66 @@ public class MainActivity extends Activity {
         double f = fartNaa();
         if (ovSistT == 0) ovSistT = n;
         double dt = (n - ovSistT) / 1000.0; ovSistT = n;
+        {   // 3.18: kvelt motor = turtallet faller til 0 mens noekkelen staar paa tenning
+            double rk = (stromT != 0 && n - stromT < 3000) ? rpm : Double.NaN;
+            if (!Double.isNaN(rk)) {
+                if (ovSisteRpm > 400 && rk < 80 && "TENNING".equals(nokkel)) ovKveltKandT = n;
+                ovSisteRpm = rk;
+            }
+            if (ovKveltKandT != 0 && n - ovKveltKandT > 4000) {
+                if ("TENNING".equals(nokkel) && (Double.isNaN(rk) || rk < 80)) { ovKvelt++; hend("\u22125 KVELT MOTOR"); ovLagre(); }
+                ovKveltKandT = 0;
+            }
+        }
+        {   // 3.18: oektdata ut paa nettet hvert 2. sekund (for mobilappen senere)
+            if (n - ovOvSendtT >= 2000) { ovOvSendtT = n; ovSendData(); }
+        }
         if (dt <= 0 || dt > 2 || Double.isNaN(f)) return;
-        if (f > 3) { ovDagSek += dt; ovOktSek += dt; ovDagKm += f * dt / 3600.0; }
-        if (ovGrense > 0 && f > ovGrense + 5) ovFortSek += dt;   // 3.12
+        if (f > 3) { ovDagSek += dt; ovOktSek += dt; ovDagKm += f * dt / 3600.0; ovOktKm += f * dt / 3600.0; }
+        // 3.18: 10 s frist naar grensa gaar ned
+        if (ovGrense > 0 && ovForrigeGrense > 0 && ovGrense < ovForrigeGrense) ovFristT = n + 10000;
+        ovForrigeGrense = ovGrense;
+        if (ovGrense > 0 && f > ovGrense + 5 && n > ovFristT) ovFortSek += dt;   // 3.12
         double rpNaa = (stromT != 0 && n - stromT < 3000) ? rpm : (motor == 1 ? rpmR4 : Double.NaN);
-        if (!Double.isNaN(rpNaa) && rpNaa > 3000 && f > 3 && n - ovTurtT > 5000) { ovTurt++; ovTurtT = n; ovLagre(); }
+        if (f > 3 && !Double.isNaN(rpNaa) && rpNaa >= 1500 && rpNaa <= 2500 && (ovGrense <= 0 || f <= ovGrense)) ovGronnSek += dt;
+        // rolig stopp: ned fra over 15 km/t til stillestaaende uten hard brems
+        if (f > ovFartMaks) ovFartMaks = f;
+        if (f > 8) ovStoppTalt = false;
+        if (f < 1.5 && !ovStoppTalt) { ovStoppTalt = true; if (ovFartMaks > 15 && n - ovHardT > 8000) { ovRolig++; hend("+2 ROLIG STOPP"); ovLagre(); } ovFartMaks = 0; }
+        // girforslag fulgt innen 6 s
+        { String gh = ghost == null ? "" : ghost.trim();
+          if (!gh.isEmpty() && !gh.equals(ovGhostMaal)) { ovGhostMaal = gh; ovGhostT = n; }
+          if (!ovGhostMaal.isEmpty() && gear != null && gear.trim().equals(ovGhostMaal) && n - ovGhostT < 6000) { ovGirOk++; hend("+2 GIRFORSLAG FULGT"); ovGhostMaal = ""; ovLagre(); }
+          if (!ovGhostMaal.isEmpty() && n - ovGhostT >= 6000 && gh.isEmpty()) ovGhostMaal = ""; }
+        if (!Double.isNaN(rpNaa) && rpNaa > 3000 && f > 3 && n - ovTurtT > 5000) { ovTurt++; ovTurtT = n; hend("\u22125 H\u00d8YT TURTALL"); ovLagre(); }
         if (n - ovHistT[(ovHistPos + 7) % 8] >= 250) { ovHist[ovHistPos] = f; ovHistT[ovHistPos] = n; ovHistPos = (ovHistPos + 1) % 8; }
         // fart for ca. 1 s siden
         int j = (ovHistPos + 4) % 8; double f1 = ovHist[j]; long t1 = ovHistT[j];
         if (t1 != 0 && n - t1 > 700 && n - t1 < 1600) {
             double aks = (f - f1) / ((n - t1) / 1000.0);   // km/t per sekund
-            if (aks < -12 && f1 > 15 && n - ovHardT > 4000) { ovHard++; ovHardT = n; ovLagre(); }
+            if (aks < -12 && f1 > 15 && n - ovHardT > 4000) { ovHard++; ovHardT = n; hend("\u221210 HARD BREMS"); ovLagre(); }
             if (ovIStart && aks > ovMaksAks) ovMaksAks = aks;
         }
         if (f < 2) { if (ovStoppT == 0) ovStoppT = n; if (n - ovStoppT > 2000) { ovIStart = true; ovMaksAks = 0; } }
         else ovStoppT = 0;
-        if (ovIStart && f > 20) { ovIStart = false; ovStarter++; if (ovMaksAks < 8) ovMyke++; ovLagre(); }
+        if (ovIStart && f > 20) { ovIStart = false; ovStarter++; if (ovMaksAks < 8) { ovMyke++; hend("+3 MYK START"); } ovLagre(); }
+        if ((int) (ovGronnSek / 60) > ovGronnMinSist) { ovGronnMinSist = (int) (ovGronnSek / 60); hend("+1 RIKTIG TURTALL"); }
+        if ((int) (ovFortSek / 5) > ovOverSist) { ovOverSist = (int) (ovFortSek / 5); hend("\u22121 OVER FARTSGRENSA"); }
         if (n - ovLagretT > 30000) { ovLagretT = n; ovLagre(); }
     }
 
+    static final int OV_PORT = 5027;
+    void ovSendData() {
+        final String j = "{\"k\":\"OV\",\"p\":" + ovPoeng() + ",\"myke\":" + ovMyke + ",\"starter\":" + ovStarter + ",\"rolig\":" + ovRolig + ",\"girok\":" + ovGirOk
+                + ",\"gronnmin\":" + (int) (ovGronnSek / 60) + ",\"hard\":" + ovHard + ",\"kvelt\":" + ovKvelt + ",\"turt\":" + ovTurt + ",\"over\":" + (int) ovFortSek
+                + ",\"km\":" + String.format(Locale.US, "%.2f", ovOktKm) + ",\"min\":" + (int) (ovOktSek / 60) + ",\"g\":" + ovGrense + ",\"auto\":" + (ovAuto ? "true" : "false")
+                + ",\"frist\":" + (System.currentTimeMillis() < ovFristT ? "true" : "false") + "}";
+        startTraad(new Runnable() { public void run() {
+            try { DatagramSocket s = new DatagramSocket(); s.setBroadcast(true); byte[] b = j.getBytes("UTF-8");
+                  for (InetAddress a : kringkast()) try { s.send(new DatagramPacket(b, b.length, a, OV_PORT)); } catch (Exception ignored) { }
+                  s.close(); } catch (Exception ignored) { }
+        } });
+    }
     // 3.12: poeng for oekta, 100 er perfekt
     int ovSkaar() {
         int p = 100 - ovHard * 10 - (ovStarter - ovMyke) * 4 - ovTurt * 5 - (int) Math.min(40, ovFortSek / 5);
@@ -561,6 +632,10 @@ public class MainActivity extends Activity {
             if (lm == null) return;
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsLytter, Looper.getMainLooper());
             gpsPaa = true;
+            try {   // 3.18: forgrunnstjeneste, saa GPS-en ikke stopper naar CarPlay ligger oeverst
+                Intent gi = new Intent(this, GpsTjeneste.class);
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(gi); else startService(gi);
+            } catch (Exception ignored) { }
         } catch (Exception e) { gpsPaa = false; }
     }
     final LocationListener gpsLytter = new LocationListener() {
@@ -1024,6 +1099,7 @@ public class MainActivity extends Activity {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final List<Knapp> knapper = new ArrayList<>();
         String trykket = ""; long trykketT = 0;
+        RectF trykkLys = null; long trykkLysT = 0;
         class GkH { float x, y, x0, x1; int g, i; GkH(float x, float y, float x0, float x1, int g, int i) { this.x = x; this.y = y; this.x0 = x0; this.x1 = x1; this.g = g; this.i = i; } }
         final List<GkH> gkH = new ArrayList<>(); GkH gkDrag = null;
         float s = 1f, W, H;
@@ -1048,7 +1124,13 @@ public class MainActivity extends Activity {
                 }
                 if (act == MotionEvent.ACTION_UP && gkDrag != null) { gkDrag = null; gkLagre(); invalidate(); return true; }
             }
-            if (e.getAction() == MotionEvent.ACTION_DOWN) return true;
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {   // 3.18: knappen lyser med en gang fingeren treffer
+                for (int i = knapper.size() - 1; i >= 0; i--) {
+                    Knapp k = knapper.get(i);
+                    if (k.r.contains(e.getX(), e.getY())) { trykkLys = k.r; trykkLysT = System.currentTimeMillis(); invalidate(); break; }
+                }
+                return true;
+            }
             if (e.getAction() == MotionEvent.ACTION_UP) {
                 for (int i = knapper.size() - 1; i >= 0; i--) {
                     Knapp k = knapper.get(i);
@@ -1065,7 +1147,7 @@ public class MainActivity extends Activity {
             knapper.clear();
             c.drawColor(BG);
             synchronized (laas) {
-                if (gkApen) girkart(c); else
+                if (gkApen) girkart(c); else if (skarApen) skar(c); else
                 switch (SIDER[side]) {
                     case "LIVE": live(c); break;
                     case "KJ\u00d8R": kjor(c); break;
@@ -1080,6 +1162,12 @@ public class MainActivity extends Activity {
                     default: status(c);
                 }
                 long n = System.currentTimeMillis();
+                if (trykkLys != null && n - trykkLysT < 450) {   // 3.18: lys paa knappen du trykket
+                    int a = (int) (110 * (1 - (n - trykkLysT) / 450f));
+                    p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(a, 255, 255, 255)); c.drawRoundRect(trykkLys, 14 * s, 14 * s, p);
+                    p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * s); p.setColor(Color.argb(Math.min(255, a * 2 + 40), 255, 255, 255)); c.drawRoundRect(trykkLys, 14 * s, 14 * s, p);
+                    postInvalidateDelayed(30);
+                }
                 if (velkomstT != 0 && n - velkomstT < 7000) velkomst(c);   // 3.2
                 if (!melding.isEmpty() && n - meldingT < 5000) {
                     p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(235, 26, 26, 26));
@@ -1293,48 +1381,53 @@ public class MainActivity extends Activity {
         void ovelse(Canvas c) {
             String dagTxt = "i dag " + (int) (ovDagSek / 60) + " min \u00b7 " + fmt(ovDagKm, 0) + " km";
             topplinje(c, "\u00d8VELSESKJ\u00d8RING");
+            long nn = System.currentTimeMillis();
             float top = 58 * s, bunn = H - 12 * s;
-            float hoyreW = Math.min(280 * s, W * 0.3f), gx0 = 18 * s, gx1 = 18 * s + hoyreW, mx0 = gx1 + 22 * s, mx1 = W - 18 * s;   // 3.14: giret til venstre
+            float hoyreW = Math.min(300 * s, W * 0.3f), gx0 = 18 * s, gx1 = 18 * s + hoyreW, mx0 = gx1 + 22 * s, mx1 = W - 18 * s;   // 3.14: giret til venstre
             double f = fart();
             int g = ovGrense;
-            // skilt
-            float sk = Math.min(150 * s, (bunn - top) * 0.32f), sx = mx0 + sk / 2, sy = top + sk / 2 + 6 * s;
+            boolean frist = nn < ovFristT;
+            // skilt (3.18: trykk paa skiltet for aa velge grense)
+            float sk = Math.min(150 * s, (bunn - top) * 0.34f), sx = mx0 + sk / 2, sy = top + sk / 2 + 6 * s;
+            boolean blink = frist && (nn / 300) % 2 == 0;
             if (g > 0) {
-                p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); c.drawCircle(sx, sy, sk / 2, p);
+                p.setStyle(Paint.Style.FILL); p.setColor(blink ? Color.rgb(255, 230, 120) : Color.WHITE); c.drawCircle(sx, sy, sk / 2, p);
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(sk * 0.085f); p.setColor(Color.rgb(232, 72, 60)); c.drawCircle(sx, sy, sk / 2 - sk * 0.045f, p);
                 tekst(c, "" + g, sx, sy + sk * 0.17f, sk * 0.48f / s, Color.rgb(17, 17, 17), Paint.Align.CENTER, true);
             } else {
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * s); p.setColor(KANT); c.drawCircle(sx, sy, sk / 2, p);
                 tekst(c, "?", sx, sy + sk * 0.17f, sk * 0.48f / s, DEMP, Paint.Align.CENTER, true);
             }
+            knapper.add(new Knapp(new RectF(sx - sk / 2, sy - sk / 2, sx + sk / 2, sy + sk / 2), "OVSKILT"));
+            boolean autoOk = ovAuto && ovAutoGrense > 0;
+            tekst(c, frist ? "NY GRENSE \u2013 10 S" : (ovAuto ? (autoOk ? "\u25cf AUTO" : "AUTO \u00b7 venter") : "MANUELL"), sx, sy + sk / 2 + 18 * s, 12, frist ? GUL : (autoOk ? GRONN : GUL), Paint.Align.CENTER, true);
+            // fart
             int over = (g > 0 && !Double.isNaN(f)) ? (int) Math.round(f - g) : -99;
             int farge = g <= 0 || Double.isNaN(f) ? TEKST : (over <= 0 ? GRONN : (over <= 5 ? ORANSJE : ROED));
-            String txt = g <= 0 ? "VELG FARTSGRENSE" : (Double.isNaN(f) ? "VENTER P\u00c5 FART" : (over <= 0 ? "GODT \u2013 UNDER GRENSA" : (over <= 5 ? "LITT OVER \u2013 SLAKK AV" : "FOR FORT")));
-            float fx = mx0 + sk + 26 * s;
+            String txt = g <= 0 ? "TRYKK P\u00c5 SKILTET" : (Double.isNaN(f) ? "VENTER P\u00c5 FART" : (over <= 0 ? "GODT \u2013 UNDER GRENSA" : (over <= 5 ? "LITT OVER \u2013 SLAKK AV" : "FOR FORT")));
+            float skW = Math.min(230 * s, (mx1 - mx0) * 0.33f);
+            float fx = mx0 + sk + 26 * s, fxe = mx1 - skW - 16 * s;
             tekst(c, "FART", fx, top + 18 * s, 15, DEMP, Paint.Align.LEFT, true);
-            float fs = Math.min(sk * 1.25f, (mx1 + 16 * s - fx) * 0.55f);
+            float fs = Math.min(sk * 1.2f, (fxe - fx) * 0.6f);
             tekst(c, fmt(f, 0), fx - 6 * s, top + 18 * s + fs * 0.88f, fs / s, farge, Paint.Align.LEFT, true);
-            tekst(c, txt, fx, top + 18 * s + fs * 0.88f + 28 * s, 20, farge, Paint.Align.LEFT, true);
-            String vei = ovAutoGrense > 0 ? (ovVei.isEmpty() ? "grense fra kartet" : ovVei + " \u00b7 grense fra kartet") : (ovFg.klar ? (gpsT != 0 && System.currentTimeMillis() - gpsT > 6000 ? "mistet GPS for " + siden(gpsT) : (ovGps ? "fant ikke veien i kartet" : "venter p\u00e5 GPS")) : (ovFg.feil.isEmpty() ? "laster kart ..." : ovFg.feil));
-            tekst(c, ovAuto ? vei : "valgt for h\u00e5nd \u00b7 g\u00e5r tilbake til AUTO ved ny grense", fx, top + 18 * s + fs * 0.88f + 52 * s, 15, DEMP, Paint.Align.LEFT, false);
-            // grenseknapper
-            float ky = top + Math.max(sk, fs * 0.88f + 60 * s) + 22 * s;
-            tekst(c, "FARTSGRENSE \u00b7 AUTO FRA GPS", mx0, ky, 13, DEMP, Paint.Align.LEFT, true);
-            boolean autoOk = ovAuto && ovAutoGrense > 0;
-            tekst(c, autoOk ? "\u25cf AUTO" : "MANUELL", mx1 - 184 * s, ky, 13, autoOk ? GRONN : GUL, Paint.Align.RIGHT, true);
-            int[] gr = { 30, 40, 50, 60, 70, 80, 90, 110 };
-            float skW = 170 * s, kx1 = mx1 - skW - 14 * s;   // 3.12: smalere knapper, plass til skaar
-            float bw = (kx1 - mx0 - 8 * 6 * s) / 9f, bh = Math.min(40 * s, (bunn - ky) * 0.25f);
-            for (int i = 0; i < gr.length; i++) valg(c, new RectF(mx0 + i * (bw + 6 * s), ky + 10 * s, mx0 + i * (bw + 6 * s) + bw, ky + 10 * s + bh), "" + gr[i], !ovAuto && g == gr[i], "OVG:" + gr[i]);
-            valg(c, new RectF(mx0 + 8 * (bw + 6 * s), ky + 10 * s, mx0 + 8 * (bw + 6 * s) + bw, ky + 10 * s + bh), "AUTO", ovAuto, "OVG:AUTO");   // 3.12
-            {   // 3.12: skaar for oekta
-                int sp = ovSkaar();
-                RectF sr = new RectF(mx1 - skW, ky - 14 * s, mx1, Math.min(bunn - 86 * s, ky + 10 * s + bh + 36 * s));
-                kort(c, sr, sp >= 90 ? GRONN : (sp >= 70 ? GUL : ROED));
-                tekst(c, "SK\u00c5R", sr.left + 14 * s, sr.top + 20 * s, 12, DEMP, Paint.Align.LEFT, true);
-                tekst(c, "" + sp, sr.left + 14 * s, sr.bottom - 12 * s, Math.min(46, sr.height() / s * 0.6f), sp >= 90 ? GRONN : (sp >= 70 ? GUL : ROED), Paint.Align.LEFT, true);
-                tekst(c, "av 100", sr.right - 14 * s, sr.bottom - 14 * s, 13, DEMP, Paint.Align.RIGHT, false);
-                tekst(c, "over grensa " + (int) (ovFortSek) + " s", sr.right - 14 * s, sr.top + 20 * s, 11, DEMP, Paint.Align.RIGHT, false);
+            tekst(c, txt, fx, top + 18 * s + fs * 0.88f + 28 * s, 19, farge, Paint.Align.LEFT, true);
+            String vei = ovAutoGrense > 0 ? (ovVei.isEmpty() ? "grense fra kartet" : ovVei) : (ovFg.klar ? (gpsT != 0 && nn - gpsT > 6000 ? "mistet GPS for " + siden(gpsT) : (ovGps ? "fant ikke veien i kartet" : "venter p\u00e5 GPS")) : (ovFg.feil.isEmpty() ? "laster kart ..." : ovFg.feil));
+            tekst(c, ovAuto ? vei : "valgt for h\u00e5nd", fx, top + 18 * s + fs * 0.88f + 50 * s, 14, DEMP, Paint.Align.LEFT, false);
+            // skaar (3.18: stor, trykk for SKAAR-siden)
+            RectF sr = new RectF(mx1 - skW, top, mx1, top + sk + 30 * s);
+            int pg = ovPoeng();
+            kort(c, sr, pg >= 0 ? GRONN : ROED);
+            tekst(c, "SK\u00c5R", sr.left + 16 * s, sr.top + 24 * s, 14, DEMP, Paint.Align.LEFT, true);
+            tekst(c, "trykk for detaljer", sr.right - 14 * s, sr.top + 24 * s, 11, DEMP, Paint.Align.RIGHT, false);
+            float ps = Math.min(sr.height() * 0.5f, sr.width() * 0.36f);
+            tekst(c, "" + pg, sr.centerX(), sr.top + 34 * s + ps * 0.95f, ps / s, pg >= 0 ? GRONN : ROED, Paint.Align.CENTER, true);
+            tekst(c, "poeng denne \u00f8kta", sr.centerX(), sr.bottom - 12 * s, 12, DEMP, Paint.Align.CENTER, false);
+            knapper.add(new Knapp(sr, "OVSKAR"));
+            // siste hendelse
+            float hy = sr.bottom + 46 * s;
+            if (!ovHend.isEmpty() && nn - ovHendT < 6000) {
+                boolean plus = ovHend.startsWith("+");
+                tekst(c, ovHend, (mx0 + mx1) / 2, hy, 30, plus ? GRONN : ROED, Paint.Align.CENTER, true);
             }
             // turtall
             RectF tr = new RectF(mx0, bunn - 74 * s, mx1, bunn);
@@ -1352,8 +1445,9 @@ public class MainActivity extends Activity {
             }
             tekst(c, "gr\u00f8nt felt 1 500\u20132 500", (bx0 + bx1) / 2, by1 + 16 * s, 13, GRONN, Paint.Align.CENTER, false);
             tekst(c, "Fartsgrenser \u00a9 OpenStreetMap-bidragsytere", tr.right - 16 * s, by1 + 16 * s, 11, Color.rgb(90, 90, 90), Paint.Align.RIGHT, false);
+            tekst(c, dagTxt + " \u00b7 denne \u00f8kta " + (int) (ovOktSek / 60) + " min \u00b7 " + fmt(ovOktKm, 1) + " km", mx1, bunn - 74 * s - 10 * s, 14, DEMP, Paint.Align.RIGHT, false);
             // gir
-            float gb = bunn - 70 * s - 12 * s - 56 * s - 12 * s;
+            float gb = bunn - 56 * s - 12 * s;
             RectF gk = new RectF(gx0, top, gx1, gb);
             String[] rad = girRaad();
             boolean raad = !rad[1].isEmpty();
@@ -1363,7 +1457,7 @@ public class MainActivity extends Activity {
             knapper.add(new Knapp(gk, "GIRKART"));   // 3.14: trykk paa giret = girkartet
             tekst(c, "trykk for girkart", gk.centerX(), gk.top + 48 * s, 11, DEMP, Paint.Align.CENTER, false);
             float gsz = Math.min(gk.height() * 0.5f, gk.width() * 0.6f);
-            tekst(c, gear.isEmpty() ? "\u2013" : gear, gk.centerX(), gk.top + 36 * s + gsz * 0.86f, gsz / s, TEKST, Paint.Align.CENTER, true);
+            tekst(c, gear.isEmpty() ? "\u2013" : gear, gk.centerX(), gk.top + 50 * s + gsz * 0.86f, gsz / s, TEKST, Paint.Align.CENTER, true);
             {   // 3.16: spoekelsesgir ved siden av hovedgiret - til hoeyre for opp, til venstre for ned
                 int gi2 = -1, gh2 = -1;
                 try { gi2 = Integer.parseInt(gear.trim()); } catch (Exception ignored) { }
@@ -1371,26 +1465,102 @@ public class MainActivity extends Activity {
                 if (gh2 < 1 && rad[1].startsWith("\u2191") && gi2 > 0) gh2 = gi2 + 1;
                 if (gh2 < 1 && rad[1].startsWith("\u2193") && gi2 > 1) gh2 = gi2 - 1;
                 if (gi2 > 0 && gh2 > 0 && gh2 != gi2) {
-                    float gs2 = gsz * 0.55f, gy = gk.top + 36 * s + gsz * 0.86f;
+                    float gs2 = gsz * 0.55f, gy = gk.top + 50 * s + gsz * 0.86f;
                     float gxp = gh2 > gi2 ? gk.right - (gk.right - gk.centerX()) * 0.28f : gk.left + (gk.centerX() - gk.left) * 0.28f;
-                    int pulse = 70 + (int) (50 * Math.abs(Math.sin(System.currentTimeMillis() / 400.0)));
+                    int pulse = 70 + (int) (50 * Math.abs(Math.sin(nn / 400.0)));
                     tekst(c, "" + gh2, gxp, gy - gsz * 0.12f, gs2 / s, Color.argb(pulse, 255, 255, 255), Paint.Align.CENTER, true);
                     tekst(c, gh2 > gi2 ? "\u203a" : "\u2039", gh2 > gi2 ? gxp - gs2 * 0.55f : gxp + gs2 * 0.55f, gy - gsz * 0.2f, gs2 * 0.5f / s, Color.argb(pulse, 240, 160, 60), Paint.Align.CENTER, true);
                 }
             }
-            tekst(c, rad[1], gk.centerX(), gk.bottom - 44 * s, 28, ORANSJE, Paint.Align.CENTER, true);
+            tekst(c, rad[1], gk.centerX(), gk.bottom - 44 * s, 26, ORANSJE, Paint.Align.CENTER, true);
             tekst(c, rad[2], gk.centerX(), gk.bottom - 18 * s, 15, Color.rgb(201, 201, 201), Paint.Align.CENTER, false);
-            RectF st = new RectF(gx0, gb + 12 * s, gx1, gb + 12 * s + 70 * s);
-            kort(c, st, KANT);
-            tekst(c, "MYKE START", st.left + 16 * s, st.top + 22 * s, 12, DEMP, Paint.Align.LEFT, true);
-            tekst(c, ovMyke + " av " + ovStarter, st.left + 16 * s, st.top + 54 * s, 28, TEKST, Paint.Align.LEFT, true);
-            float k2 = st.left + st.width() * 0.45f, k3 = st.left + st.width() * 0.73f;
-            tekst(c, "BREMS", k2, st.top + 22 * s, 12, DEMP, Paint.Align.LEFT, true);
-            tekst(c, "" + ovHard, k2, st.top + 54 * s, 28, ovHard > 0 ? GUL : TEKST, Paint.Align.LEFT, true);
-            tekst(c, "TURTALL", k3, st.top + 22 * s, 12, DEMP, Paint.Align.LEFT, true);
-            tekst(c, "" + ovTurt, k3, st.top + 54 * s, 28, ovTurt > 0 ? GUL : TEKST, Paint.Align.LEFT, true);
             knapp(c, new RectF(gx0, bunn - 56 * s, gx1, bunn), "START NY \u00d8KT", GRONN, "OVNY");
-            tekst(c, dagTxt + " \u00b7 denne \u00f8kta " + (int) (ovOktSek / 60) + " min", mx1, bunn - 74 * s - 10 * s, 14, DEMP, Paint.Align.RIGHT, false);
+            // meny for fartsgrense (3.18)
+            if (skiltMeny) {
+                RectF m = new RectF(mx0 - 8 * s, sy + sk / 2 + 28 * s, mx1, sy + sk / 2 + 28 * s + 64 * s);
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(12, 12, 12)); c.drawRoundRect(m, 14 * s, 14 * s, p);
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(GULL); c.drawRoundRect(m, 14 * s, 14 * s, p);
+                int[] gr = { 30, 40, 50, 60, 70, 80, 90, 110 };
+                float bw = (m.width() - 16 * s - 8 * 6 * s) / 9f;
+                for (int i = 0; i < gr.length; i++) valg(c, new RectF(m.left + 8 * s + i * (bw + 6 * s), m.top + 8 * s, m.left + 8 * s + i * (bw + 6 * s) + bw, m.bottom - 8 * s), "" + gr[i], !ovAuto && g == gr[i], "OVG:" + gr[i]);
+                valg(c, new RectF(m.left + 8 * s + 8 * (bw + 6 * s), m.top + 8 * s, m.left + 8 * s + 8 * (bw + 6 * s) + bw, m.bottom - 8 * s), "AUTO", ovAuto, "OVG:AUTO");
+            }
+        }
+
+        // ----- SKAAR (3.18) -----
+        void skar(Canvas c) {
+            tekst(c, "SK\u00c5R \u00b7 \u00d8VELSESKJ\u00d8RING", 16 * s, 34 * s, 22, GULL, Paint.Align.LEFT, true);
+            int pg = ovPoeng();
+            tekst(c, pg + " poeng", W - 16 * s, 36 * s, 26, pg >= 0 ? GRONN : ROED, Paint.Align.RIGHT, true);
+            float top = 56 * s, bunn = H - 10 * s, lw = W * 0.6f;
+            String[][] rader = {
+                { "MYKE STARTER", ovMyke + " av " + ovStarter, "" + (ovMyke * 3), "+3 hver" },
+                { "ROLIGE STOPP", "" + ovRolig, "" + (ovRolig * 2), "+2 hver" },
+                { "GIRFORSLAG FULGT", "" + ovGirOk, "" + (ovGirOk * 2), "+2 hver" },
+                { "RIKTIG TURTALL OG FART", (int) (ovGronnSek / 60) + " min", "" + (int) (ovGronnSek / 60), "+1 per min" },
+                { "HARDE BREMSINGER", "" + ovHard, "" + (-ovHard * 10), "\u221210 hver" },
+                { "KVELT MOTOR", "" + ovKvelt, "" + (-ovKvelt * 5), "\u22125 hver" },
+                { "H\u00d8YT TURTALL", "" + ovTurt, "" + (-ovTurt * 5), "\u22125 hver" },
+                { "OVER FARTSGRENSA", (int) ovFortSek + " s", "" + (-(int) (ovFortSek / 5)), "\u22121 per 5 s" } };
+            float rh = (bunn - top - 60 * s) / rader.length;
+            int maks = 1; for (String[] r : rader) maks = Math.max(maks, Math.abs(Integer.parseInt(r[2])));
+            for (int i = 0; i < rader.length; i++) {
+                float y = top + i * rh;
+                RectF r = new RectF(16 * s, y, lw, y + rh - 6 * s);
+                kort(c, r, KANT);
+                int v = Integer.parseInt(rader[i][2]);
+                tekst(c, rader[i][0], r.left + 12 * s, r.centerY() - 2 * s, 14, TEKST, Paint.Align.LEFT, true);
+                tekst(c, rader[i][3], r.left + 12 * s, r.centerY() + 14 * s, 11, DEMP, Paint.Align.LEFT, false);
+                tekst(c, rader[i][1], r.left + r.width() * 0.52f, r.centerY() + 6 * s, 16, TEKST, Paint.Align.RIGHT, true);
+                float b0 = r.left + r.width() * 0.56f, b1 = r.right - 70 * s;
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(26, 26, 26)); c.drawRoundRect(new RectF(b0, r.centerY() - 6 * s, b1, r.centerY() + 6 * s), 6 * s, 6 * s, p);
+                if (v != 0) { p.setColor(v > 0 ? GRONN : ROED); c.drawRoundRect(new RectF(b0, r.centerY() - 6 * s, b0 + (b1 - b0) * Math.abs(v) / (float) maks, r.centerY() + 6 * s), 6 * s, 6 * s, p); }
+                tekst(c, (v > 0 ? "+" : "") + v, r.right - 12 * s, r.centerY() + 6 * s, 18, v > 0 ? GRONN : (v < 0 ? ROED : DEMP), Paint.Align.RIGHT, true);
+            }
+            tekst(c, (int) (ovOktSek / 60) + " min \u00b7 " + fmt(ovOktKm, 1) + " km denne \u00f8kta", 16 * s, bunn - 34 * s, 14, DEMP, Paint.Align.LEFT, false);
+            // hoeyre: beste og siste oekter
+            float hx = lw + 16 * s;
+            RectF hb = new RectF(hx, top, W - 16 * s, bunn - 140 * s);
+            kort(c, hb, KANT);
+            int best = pref.getInt("ovBest", Integer.MIN_VALUE);
+            tekst(c, "BESTE \u00d8KT", hb.left + 14 * s, hb.top + 24 * s, 13, DEMP, Paint.Align.LEFT, true);
+            tekst(c, best == Integer.MIN_VALUE ? "\u2013" : best + " poeng", hb.right - 14 * s, hb.top + 24 * s, 16, GULL, Paint.Align.RIGHT, true);
+            tekst(c, "SISTE \u00d8KTER", hb.left + 14 * s, hb.top + 52 * s, 13, DEMP, Paint.Align.LEFT, true);
+            String ark = pref.getString("ovArkiv", "");
+            String[] dl = ark.isEmpty() ? new String[0] : ark.split(";");
+            float ly = hb.top + 76 * s;
+            if (dl.length == 0) tekst(c, "ingen enn\u00e5 \u2013 START NY \u00d8KT lagrer \u00f8kta", hb.left + 14 * s, ly, 12, DEMP, Paint.Align.LEFT, false);
+            for (int i = 0; i < dl.length && ly < hb.bottom - 8 * s; i++, ly += 24 * s) {
+                String[] x = dl[i].split("\\|");
+                if (x.length < 4) continue;
+                tekst(c, x[0], hb.left + 14 * s, ly, 13, TEKST, Paint.Align.LEFT, false);
+                tekst(c, x[1] + " km \u00b7 " + x[2] + " min", hb.left + hb.width() * 0.62f, ly, 12, DEMP, Paint.Align.RIGHT, false);
+                tekst(c, x[3], hb.right - 14 * s, ly, 14, TEKST, Paint.Align.RIGHT, true);
+            }
+            float bw = (W - 16 * s - hx - 8 * s) / 2, by = bunn - 128 * s, bh = 56 * s;
+            knapp(c, new RectF(hx, by, hx + bw, by + bh), "KOBLE TIL MOBIL", BLAA, "QR");
+            knapp(c, new RectF(hx + bw + 8 * s, by, W - 16 * s, by + bh), "START NY \u00d8KT", GRONN, "OVNY");
+            knapp(c, new RectF(hx, by + bh + 8 * s, W - 16 * s, bunn), "LUKK", GULL, "SKARLUKK");
+            if (qrApen) qr(c);
+        }
+
+        android.graphics.Bitmap qrWifi = null, qrApp = null;
+        void qr(Canvas c) {
+            try {
+                if (qrWifi == null) qrWifi = android.graphics.BitmapFactory.decodeStream(getAssets().open("qr_wifi.png"));
+                if (qrApp == null) qrApp = android.graphics.BitmapFactory.decodeStream(getAssets().open("qr_app.png"));
+            } catch (Exception ignored) { }
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.argb(245, 0, 0, 0)); c.drawRect(0, 0, W, H, p);
+            float q = Math.min(H - 140 * s, W * 0.36f), y0 = 70 * s;
+            float x1 = W * 0.27f - q / 2, x2 = W * 0.73f - q / 2;
+            p.setFilterBitmap(false);
+            if (qrWifi != null) c.drawBitmap(qrWifi, null, new RectF(x1, y0, x1 + q, y0 + q), p);
+            if (qrApp != null) c.drawBitmap(qrApp, null, new RectF(x2, y0, x2 + q, y0 + q), p);
+            tekst(c, "1. SKANN: KOBLE TIL CARAVELLE-NETT", W * 0.27f, y0 - 18 * s, 16, GULL, Paint.Align.CENTER, true);
+            tekst(c, "2. SKANN: LAST NED MOBILAPPEN", W * 0.73f, y0 - 18 * s, 16, GULL, Paint.Align.CENTER, true);
+            tekst(c, "kameraet p\u00e5 telefonen kobler til uten passord", W * 0.27f, y0 + q + 24 * s, 13, DEMP, Paint.Align.CENTER, false);
+            tekst(c, "virker n\u00e5r mobilappen er lagt p\u00e5 PC-en i bilen", W * 0.73f, y0 + q + 24 * s, 13, DEMP, Paint.Align.CENTER, false);
+            knapp(c, new RectF(W / 2 - 110 * s, H - 64 * s, W / 2 + 110 * s, H - 12 * s), "LUKK", GULL, "QRLUKK");
         }
 
         // ----- GIRKART (3.14) -----
@@ -1836,14 +2006,19 @@ public class MainActivity extends Activity {
     // ---------- handlinger ----------
     void handling(String a) {
         if (a.startsWith("TUR:")) { turValg = a.substring(4); return; }
-        if (a.equals("OVG:AUTO")) { ovAuto = true; ovManVei = -2; ovGrense = ovAutoGrense; return; }   // 3.12: tilbake til grense fra kartet
-        if (a.startsWith("OVG:")) { ovGrense = Integer.parseInt(a.substring(4)); ovAuto = false; ovManVei = ovVeiNr; return; }
+        if (a.equals("OVG:AUTO")) { ovAuto = true; ovManVei = -2; ovGrense = ovAutoGrense; skiltMeny = false; return; }   // 3.12: tilbake til grense fra kartet
+        if (a.startsWith("OVG:")) { ovGrense = Integer.parseInt(a.substring(4)); ovAuto = false; ovManVei = ovVeiNr; skiltMeny = false; return; }
         if (a.equals("GIRKART")) { gkApen = true; return; }   // 3.14
+        if (a.equals("OVSKILT")) { skiltMeny = !skiltMeny; return; }   // 3.18
+        if (a.equals("OVSKAR")) { skarApen = true; skiltMeny = false; return; }
+        if (a.equals("SKARLUKK")) { skarApen = false; qrApen = false; return; }
+        if (a.equals("QR")) { qrApen = true; return; }
+        if (a.equals("QRLUKK")) { qrApen = false; return; }
         if (a.equals("GKLUKK")) { gkApen = false; return; }
         if (a.equals("GKSEND")) { gkLagre(); gkSend(); settMelding(pcIp == null ? "Ingen kontakt med PC-en" : "Girkartet er sendt til PC-en"); return; }
         if (a.equals("GKNULL")) { for (int[] g : girK) java.util.Arrays.fill(g, 0); gkLagre(); settMelding("Girkartet er nullstilt (" + GK_MOD[gkMod].replace('_', ' ') + ")"); return; }
         if (a.startsWith("GKM:")) { gkMod = Integer.parseInt(a.substring(4)); gkMn++; gkLagre(); gkSend(); settMelding("Girforslag: " + GK_MOD[gkMod].replace('_', ' ')); return; }
-        if (a.equals("OVNY")) { ovMyke = 0; ovStarter = 0; ovHard = 0; ovTurt = 0; ovFortSek = 0; ovOktSek = 0; ovLagre(); settMelding("Ny \u00f8kt startet"); return; }
+        if (a.equals("OVNY")) { ovArkiver(); ovMyke = 0; ovStarter = 0; ovHard = 0; ovTurt = 0; ovFortSek = 0; ovOktSek = 0; ovRolig = 0; ovGirOk = 0; ovKvelt = 0; ovGronnSek = 0; ovOktKm = 0; ovGronnMinSist = 0; ovOverSist = 0; ovHend = ""; ovLagre(); settMelding("Ny \u00f8kt startet"); return; }
         if (a.startsWith("TV:")) { tVarmer = a.substring(3); pref.edit().putString("tVarmer", tVarmer).apply(); return; }
         if (a.startsWith("TK:")) { tStart = ((tStart + Integer.parseInt(a.substring(3))) % 1440 + 1440) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
         if (a.equals("TNAA")) { Calendar k = Calendar.getInstance(); tStart = ((k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE) + 15 + 4) / 5 * 5) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
