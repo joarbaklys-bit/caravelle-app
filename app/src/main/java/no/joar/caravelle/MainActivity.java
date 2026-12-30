@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.8";
+    static final String VERSJON = "3.9";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -824,6 +824,30 @@ public class MainActivity extends Activity {
             }
         });
     }
+    // 3.9: radioen slaar av vanlig WiFi naar hotspotet (CarPlay) er paa, og husker det etter omstart.
+    // Er hotspotet av og WiFi av, slaar appen paa WiFi (eller aapner WiFi-bryteren hvis Android ikke lar appen gjoere det selv).
+    long wifiPanelT = 0;
+    boolean hotspotPaa(WifiManager w) {
+        try { java.lang.reflect.Method m = w.getClass().getMethod("isWifiApEnabled"); return (Boolean) m.invoke(w); } catch (Exception e) { return false; }
+    }
+    @SuppressWarnings("deprecation")
+    void wifiSjekk() {
+        try {
+            final WifiManager w = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (w == null || w.isWifiEnabled() || hotspotPaa(w)) return;
+            boolean ok = false;
+            try { ok = w.setWifiEnabled(true); } catch (Exception ignored) { }
+            settMelding(ok ? "WiFi var av - sl\u00e5r det p\u00e5 (Caravelle-nett)" : "WiFi er av - sl\u00e5 det p\u00e5, s\u00e5 kommer Caravelle-nett");
+            ui.postDelayed(new Runnable() { public void run() {
+                try {
+                    if (w.isWifiEnabled() || hotspotPaa(w)) return;
+                    long n = System.currentTimeMillis();
+                    if (Build.VERSION.SDK_INT >= 29 && n - wifiPanelT > 600000) { wifiPanelT = n; startActivity(new android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI)); }
+                } catch (Exception ignored) { }
+            } }, 4000);
+        } catch (Exception ignored) { }
+    }
+
     void aapneOverlay() {
         try { startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + getPackageName()))); } catch (Exception ignored) { }
     }
@@ -1810,6 +1834,12 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (erNett(side) && web.canGoBack()) web.goBack();
         else visSide(0);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        ui.postDelayed(new Runnable() { public void run() { wifiSjekk(); } }, 1500);   // 3.9
     }
 
     @Override
