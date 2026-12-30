@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.10";
+    static final String VERSJON = "3.11";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -454,6 +454,7 @@ public class MainActivity extends Activity {
     // ---------- 3.0: oevelseskjoering, GPS og fartsgrenser ----------
     int ovGrense = 0, ovAutoGrense = 0, ovVeiNr = -1, ovManVei = -2;
     boolean ovAuto = true, ovGps = false;
+    long gpsT = 0; float gpsNoy = -1; int gpsSat = -1;   // 3.11: naar GPS sist ga posisjon
     String ovVei = "";
     int ovMyke = 0, ovStarter = 0, ovHard = 0;
     double ovDagSek = 0, ovDagKm = 0, ovOktSek = 0;
@@ -488,6 +489,8 @@ public class MainActivity extends Activity {
         long n = System.currentTimeMillis();
         if (!idag().equals(ovDato)) { ovDato = idag(); ovDagSek = 0; ovDagKm = 0; }
         if (gpsForsok == 0 || (!gpsPaa && n - gpsForsok > 10000)) { gpsForsok = n; gpsStart(); }
+        // 3.11: ingen ny GPS-posisjon paa 6 s -> ikke vis en gammel grense som om den gjelder
+        if (gpsT != 0 && n - gpsT > 6000 && ovAutoGrense != 0) { ovAutoGrense = 0; ovVeiNr = -1; if (ovAuto) ovGrense = 0; }
         if (ovGps && pcIp != null && n - fgSendtT >= 1000) {   // 3.1: fartsgrensen til PC-en (HDMI-skjermen viser skiltet)
             fgSendtT = n;
             String vei = ovVei == null ? "" : ovVei.replace("\\", "").replace("\"", "'");
@@ -530,6 +533,8 @@ public class MainActivity extends Activity {
         @Override public void onLocationChanged(Location l) {
             ovGps = true;
             gpsLat = l.getLatitude(); gpsLon = l.getLongitude();   // 3.8: posisjonen sendes til PC-en
+            gpsT = System.currentTimeMillis(); gpsNoy = l.hasAccuracy() ? l.getAccuracy() : -1;
+            try { Bundle ex = l.getExtras(); gpsSat = ex != null ? ex.getInt("satellites", -1) : -1; } catch (Exception e) { gpsSat = -1; }
             if (!ovFg.klar) return;
             float br = (l.hasBearing() && l.hasSpeed() && l.getSpeed() > 3) ? l.getBearing() : -1;
             int w = ovFg.finn(l.getLatitude(), l.getLongitude(), br);
@@ -1250,7 +1255,7 @@ public class MainActivity extends Activity {
             float fs = Math.min(sk * 1.25f, (hx - fx) * 0.55f);
             tekst(c, fmt(f, 0), fx - 6 * s, top + 18 * s + fs * 0.88f, fs / s, farge, Paint.Align.LEFT, true);
             tekst(c, txt, fx, top + 18 * s + fs * 0.88f + 28 * s, 20, farge, Paint.Align.LEFT, true);
-            String vei = ovAutoGrense > 0 ? (ovVei.isEmpty() ? "grense fra kartet" : ovVei + " \u00b7 grense fra kartet") : (ovFg.klar ? (ovGps ? "fant ikke veien i kartet" : "venter p\u00e5 GPS") : (ovFg.feil.isEmpty() ? "laster kart ..." : ovFg.feil));
+            String vei = ovAutoGrense > 0 ? (ovVei.isEmpty() ? "grense fra kartet" : ovVei + " \u00b7 grense fra kartet") : (ovFg.klar ? (gpsT != 0 && System.currentTimeMillis() - gpsT > 6000 ? "mistet GPS for " + siden(gpsT) : (ovGps ? "fant ikke veien i kartet" : "venter p\u00e5 GPS")) : (ovFg.feil.isEmpty() ? "laster kart ..." : ovFg.feil));
             tekst(c, ovAuto ? vei : "valgt for h\u00e5nd \u00b7 g\u00e5r tilbake til AUTO ved ny grense", fx, top + 18 * s + fs * 0.88f + 52 * s, 15, DEMP, Paint.Align.LEFT, false);
             // grenseknapper
             float ky = top + Math.max(sk, fs * 0.88f + 60 * s) + 22 * s;
@@ -1658,6 +1663,7 @@ public class MainActivity extends Activity {
                     { "KILOMETER FRA R4", kmT == 0 ? "ingen enn\u00e5" : "sist for " + siden(kmT), fersk(kmT, 60000) ? "OK" : "AV" },
                     { "KINAVARMER", dslT == 0 ? "ikke sjekket" : forkort(dslTxt, 50), dslT == 0 ? "?" : (dslGaar ? "G\u00c5R" : "AV") },
                     { "VARSLER", varsler.isEmpty() ? "ingen" : varsler.replace("!", "").replace("|", ", "), varsler.isEmpty() ? "OK" : "!" },
+                    { "GPS", gpsT == 0 ? (gpsPaa ? "ingen posisjon enn\u00e5" : "GPS ikke startet (tillatelse?)") : (fersk(gpsT, 6000) ? "posisjon" + (gpsNoy >= 0 ? " \u00b1" + Math.round(gpsNoy) + " m" : "") + (gpsSat >= 0 ? " \u00b7 " + gpsSat + " satellitter" : "") + (ovAutoGrense > 0 ? " \u00b7 " + (ovVei.isEmpty() ? "vei" : ovVei) + " " + ovAutoGrense : "") : "sist posisjon for " + siden(gpsT)), fersk(gpsT, 6000) ? "OK" : "AV" },
                     { "AUTOSTART", autostartOk() ? "starter av seg selv n\u00e5r radioen sl\u00e5s p\u00e5" : "trykk her og tillat \u00abvis over andre apper\u00bb", autostartOk() ? "OK" : "AV" },
                     { "APPEN", "Caravelle " + VERSJON, "OK" } };
             float h = (H - 20 * s) / rad.length;
