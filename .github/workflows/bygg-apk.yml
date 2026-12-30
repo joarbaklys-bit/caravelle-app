@@ -23,6 +23,7 @@ jobs:
           curl -4 -sSL --retry 3 -o /tmp/norge.osm.pbf https://download.geofabrik.de/europe/norway-latest.osm.pbf || echo "fikk ikke lastet ned Norge-kartet"
           python3 tools/fartsgrenser.py /tmp/fartsgrenser.bin /tmp/norge.osm.pbf || echo "Fartsgrenser ble ikke hentet"
           if [ -s /tmp/fartsgrenser.bin ] && [ $(stat -c%s /tmp/fartsgrenser.bin) -gt 1000000 ]; then cp /tmp/fartsgrenser.bin app/src/main/assets/fartsgrenser.bin; echo "Bruker nye fartsgrenser"; else cp tools/kart/fartsgrenser.bin app/src/main/assets/fartsgrenser.bin; echo "Bruker lagrede fartsgrenser (tools/kart)"; fi
+          python3 tools/rettelser.py app/src/main/assets/fartsgrenser.bin
           ls -la app/src/main/assets || true
       - name: Bygg appen
         run: gradle assembleDebug --no-daemon
