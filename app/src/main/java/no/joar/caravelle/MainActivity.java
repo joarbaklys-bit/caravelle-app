@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.13";
+    static final String VERSJON = "3.14";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -472,8 +472,33 @@ public class MainActivity extends Activity {
         if (ovDato.equals(idag())) { ovDagSek = pref.getFloat("ovDagSek", 0); ovDagKm = pref.getFloat("ovDagKm", 0); }
         else { ovDato = idag(); ovDagSek = 0; ovDagKm = 0; }
         ovMyke = pref.getInt("ovMyke", 0); ovStarter = pref.getInt("ovStarter", 0); ovHard = pref.getInt("ovHard", 0); ovTurt = pref.getInt("ovTurt", 0); ovFortSek = pref.getFloat("ovFortSek", 0); ovOktSek = pref.getFloat("ovOktSek", 0);
+        gkLes();
         startTraad(new Runnable() { public void run() { ovFg.last(MainActivity.this); } });
     }
+    // 3.14: GIRKART - egne skiftpunkt per gir (turtall x belastning), sendes til PC-en
+    static final int[][] GK_PROF = { { 1800, 2550, 1225, 1650 }, { 1625, 2400, 1325, 1780 }, { 1450, 2200, 1450, 1950 } };   // som CALC A0 paa PC-en: opp lav/hoey last, ned lav/hoey last
+    static final int GK_RMIN = 900, GK_RMAX = 3500;
+    static final String[] GK_MOD = { "ROLIG", "NORMAL", "EKSTRA_FOLSOM" };
+    final int[][] girK = new int[5][4]; int gkMod = 1, gkMn = 0; boolean gkApen = false; long gkSendtT = 0; double gl = Double.NaN;
+    void gkLes() {
+        gkMod = Math.max(0, Math.min(2, pref.getInt("gkMod", 1))); gkMn = pref.getInt("gkMn", 0);
+        String[] g = pref.getString("girK", "").split(";");
+        for (int i = 0; i < 5 && i < g.length; i++) { String[] v = g[i].split(","); for (int j = 0; j < 4 && j < v.length; j++) try { girK[i][j] = Integer.parseInt(v[j].trim()); } catch (Exception e) { girK[i][j] = 0; } }
+    }
+    void gkLagre() {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 5; i++) { if (i > 0) b.append(';'); b.append(girK[i][0]).append(',').append(girK[i][1]).append(',').append(girK[i][2]).append(',').append(girK[i][3]); }
+        pref.edit().putString("girK", b.toString()).putInt("gkMod", gkMod).putInt("gkMn", gkMn).apply();
+    }
+    void gkSend() {
+        if (pcIp == null) return;
+        gkSendtT = System.currentTimeMillis();
+        StringBuilder b = new StringBuilder("{\"k\":\"GIRKART\",\"d\":[");
+        for (int i = 0; i < 5; i++) { if (i > 0) b.append(','); b.append('[').append(girK[i][0]).append(',').append(girK[i][1]).append(',').append(girK[i][2]).append(',').append(girK[i][3]).append(']'); }
+        b.append("],\"m\":\"").append(GK_MOD[gkMod]).append("\",\"mn\":").append(gkMn).append('}');
+        sendPc(PC_FG, b.toString());
+    }
+    int gkRpm(int g, int i) { return GK_PROF[gkMod][i] + girK[g - 1][i]; }
     void ovLagre() {
         pref.edit().putString("ovDato", ovDato).putFloat("ovDagSek", (float) ovDagSek).putFloat("ovDagKm", (float) ovDagKm)
                 .putInt("ovMyke", ovMyke).putInt("ovStarter", ovStarter).putInt("ovHard", ovHard).putInt("ovTurt", ovTurt).putFloat("ovFortSek", (float) ovFortSek).putFloat("ovOktSek", (float) ovOktSek).apply();
@@ -491,6 +516,7 @@ public class MainActivity extends Activity {
         if (gpsForsok == 0 || (!gpsPaa && n - gpsForsok > 10000)) { gpsForsok = n; gpsStart(); }
         // 3.11: ingen ny GPS-posisjon paa 6 s -> ikke vis en gammel grense som om den gjelder
         if (gpsT != 0 && n - gpsT > 6000 && ovAutoGrense != 0) { ovAutoGrense = 0; ovVeiNr = -1; if (ovAuto) ovGrense = 0; }
+        if (pcIp != null && n - gkSendtT >= 20000) gkSend();   // 3.14: girkartet hvert 20. sekund
         if (ovGps && pcIp != null && n - fgSendtT >= 1000) {   // 3.1: fartsgrensen til PC-en (HDMI-skjermen viser skiltet)
             fgSendtT = n;
             String vei = ovVei == null ? "" : ovVei.replace("\\", "").replace("\"", "'");
@@ -944,7 +970,7 @@ public class MainActivity extends Activity {
             synchronized (laas) {
                 stromT = System.currentTimeMillis();
                 v = jd(o, "v"); rpm = jd(o, "rpm"); boost = jd(o, "boost"); hp = jd(o, "hp"); nm = jd(o, "nm");
-                kv = jd(o, "kv"); lpm = jd(o, "lpm"); lpmSnitt = jd(o, "lpmSnitt"); last = jd(o, "last");
+                kv = jd(o, "kv"); lpm = jd(o, "lpm"); lpmSnitt = jd(o, "lpmSnitt"); last = jd(o, "last"); gl = jd(o, "gl");
                 gear = o.optString("gear", "");
                 // 2.3: girforslaget vises bare naar det er tydelig, som paa HDMI-skjermen (KJORECOMPUTER 1)
                 String gr = o.optString("ghost", ""); gop = jd(o, "gop");
@@ -991,12 +1017,30 @@ public class MainActivity extends Activity {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final List<Knapp> knapper = new ArrayList<>();
         String trykket = ""; long trykketT = 0;
+        class GkH { float x, y, x0, x1; int g, i; GkH(float x, float y, float x0, float x1, int g, int i) { this.x = x; this.y = y; this.x0 = x0; this.x1 = x1; this.g = g; this.i = i; } }
+        final List<GkH> gkH = new ArrayList<>(); GkH gkDrag = null;
         float s = 1f, W, H;
 
         Tavle(Context c) { super(c); }
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
+            if (gkApen) {   // 3.14: dra punktene i girkartet sidelengs
+                int act = e.getActionMasked(); float x = e.getX(), y = e.getY();
+                if (act == MotionEvent.ACTION_DOWN) {
+                    gkDrag = null; float best = 34 * s;
+                    for (GkH h : gkH) { float d = (float) Math.hypot(x - h.x, y - h.y); if (d < best) { best = d; gkDrag = h; } }
+                    return true;
+                }
+                if (act == MotionEvent.ACTION_MOVE && gkDrag != null) {
+                    float k = (x - gkDrag.x0) / (gkDrag.x1 - gkDrag.x0);
+                    int rpmNy = Math.round((GK_RMIN + k * (GK_RMAX - GK_RMIN)) / 25f) * 25;
+                    rpmNy = Math.max(GK_RMIN, Math.min(GK_RMAX, rpmNy));
+                    girK[gkDrag.g - 1][gkDrag.i] = rpmNy - GK_PROF[gkMod][gkDrag.i];
+                    invalidate(); return true;
+                }
+                if (act == MotionEvent.ACTION_UP && gkDrag != null) { gkDrag = null; gkLagre(); invalidate(); return true; }
+            }
             if (e.getAction() == MotionEvent.ACTION_DOWN) return true;
             if (e.getAction() == MotionEvent.ACTION_UP) {
                 for (int i = knapper.size() - 1; i >= 0; i--) {
@@ -1014,6 +1058,7 @@ public class MainActivity extends Activity {
             knapper.clear();
             c.drawColor(BG);
             synchronized (laas) {
+                if (gkApen) girkart(c); else
                 switch (SIDER[side]) {
                     case "LIVE": live(c); break;
                     case "KJ\u00d8R": kjor(c); break;
@@ -1242,11 +1287,11 @@ public class MainActivity extends Activity {
             String dagTxt = "i dag " + (int) (ovDagSek / 60) + " min \u00b7 " + fmt(ovDagKm, 0) + " km";
             topplinje(c, "\u00d8VELSESKJ\u00d8RING");
             float top = 58 * s, bunn = H - 12 * s;
-            float hoyreW = Math.min(280 * s, W * 0.3f), hx = W - 18 * s - hoyreW;
+            float hoyreW = Math.min(280 * s, W * 0.3f), gx0 = 18 * s, gx1 = 18 * s + hoyreW, mx0 = gx1 + 22 * s, mx1 = W - 18 * s;   // 3.14: giret til venstre
             double f = fart();
             int g = ovGrense;
             // skilt
-            float sk = Math.min(150 * s, (bunn - top) * 0.32f), sx = 22 * s + sk / 2, sy = top + sk / 2 + 6 * s;
+            float sk = Math.min(150 * s, (bunn - top) * 0.32f), sx = mx0 + sk / 2, sy = top + sk / 2 + 6 * s;
             if (g > 0) {
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); c.drawCircle(sx, sy, sk / 2, p);
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(sk * 0.085f); p.setColor(Color.rgb(232, 72, 60)); c.drawCircle(sx, sy, sk / 2 - sk * 0.045f, p);
@@ -1258,26 +1303,26 @@ public class MainActivity extends Activity {
             int over = (g > 0 && !Double.isNaN(f)) ? (int) Math.round(f - g) : -99;
             int farge = g <= 0 || Double.isNaN(f) ? TEKST : (over <= 0 ? GRONN : (over <= 5 ? ORANSJE : ROED));
             String txt = g <= 0 ? "VELG FARTSGRENSE" : (Double.isNaN(f) ? "VENTER P\u00c5 FART" : (over <= 0 ? "GODT \u2013 UNDER GRENSA" : (over <= 5 ? "LITT OVER \u2013 SLAKK AV" : "FOR FORT")));
-            float fx = 22 * s + sk + 26 * s;
+            float fx = mx0 + sk + 26 * s;
             tekst(c, "FART", fx, top + 18 * s, 15, DEMP, Paint.Align.LEFT, true);
-            float fs = Math.min(sk * 1.25f, (hx - fx) * 0.55f);
+            float fs = Math.min(sk * 1.25f, (mx1 + 16 * s - fx) * 0.55f);
             tekst(c, fmt(f, 0), fx - 6 * s, top + 18 * s + fs * 0.88f, fs / s, farge, Paint.Align.LEFT, true);
             tekst(c, txt, fx, top + 18 * s + fs * 0.88f + 28 * s, 20, farge, Paint.Align.LEFT, true);
             String vei = ovAutoGrense > 0 ? (ovVei.isEmpty() ? "grense fra kartet" : ovVei + " \u00b7 grense fra kartet") : (ovFg.klar ? (gpsT != 0 && System.currentTimeMillis() - gpsT > 6000 ? "mistet GPS for " + siden(gpsT) : (ovGps ? "fant ikke veien i kartet" : "venter p\u00e5 GPS")) : (ovFg.feil.isEmpty() ? "laster kart ..." : ovFg.feil));
             tekst(c, ovAuto ? vei : "valgt for h\u00e5nd \u00b7 g\u00e5r tilbake til AUTO ved ny grense", fx, top + 18 * s + fs * 0.88f + 52 * s, 15, DEMP, Paint.Align.LEFT, false);
             // grenseknapper
             float ky = top + Math.max(sk, fs * 0.88f + 60 * s) + 22 * s;
-            tekst(c, "FARTSGRENSE \u00b7 AUTO FRA GPS", 22 * s, ky, 13, DEMP, Paint.Align.LEFT, true);
+            tekst(c, "FARTSGRENSE \u00b7 AUTO FRA GPS", mx0, ky, 13, DEMP, Paint.Align.LEFT, true);
             boolean autoOk = ovAuto && ovAutoGrense > 0;
-            tekst(c, autoOk ? "\u25cf AUTO" : "MANUELL", hx - 16 * s - 184 * s, ky, 13, autoOk ? GRONN : GUL, Paint.Align.RIGHT, true);
+            tekst(c, autoOk ? "\u25cf AUTO" : "MANUELL", mx1 - 184 * s, ky, 13, autoOk ? GRONN : GUL, Paint.Align.RIGHT, true);
             int[] gr = { 30, 40, 50, 60, 70, 80, 90, 110 };
-            float skW = 170 * s, kx1 = hx - 16 * s - skW - 14 * s;   // 3.12: smalere knapper, plass til skaar
-            float bw = (kx1 - 22 * s - 8 * 6 * s) / 9f, bh = Math.min(40 * s, (bunn - ky) * 0.25f);
-            for (int i = 0; i < gr.length; i++) valg(c, new RectF(22 * s + i * (bw + 6 * s), ky + 10 * s, 22 * s + i * (bw + 6 * s) + bw, ky + 10 * s + bh), "" + gr[i], !ovAuto && g == gr[i], "OVG:" + gr[i]);
-            valg(c, new RectF(22 * s + 8 * (bw + 6 * s), ky + 10 * s, 22 * s + 8 * (bw + 6 * s) + bw, ky + 10 * s + bh), "AUTO", ovAuto, "OVG:AUTO");   // 3.12
+            float skW = 170 * s, kx1 = mx1 - skW - 14 * s;   // 3.12: smalere knapper, plass til skaar
+            float bw = (kx1 - mx0 - 8 * 6 * s) / 9f, bh = Math.min(40 * s, (bunn - ky) * 0.25f);
+            for (int i = 0; i < gr.length; i++) valg(c, new RectF(mx0 + i * (bw + 6 * s), ky + 10 * s, mx0 + i * (bw + 6 * s) + bw, ky + 10 * s + bh), "" + gr[i], !ovAuto && g == gr[i], "OVG:" + gr[i]);
+            valg(c, new RectF(mx0 + 8 * (bw + 6 * s), ky + 10 * s, mx0 + 8 * (bw + 6 * s) + bw, ky + 10 * s + bh), "AUTO", ovAuto, "OVG:AUTO");   // 3.12
             {   // 3.12: skaar for oekta
                 int sp = ovSkaar();
-                RectF sr = new RectF(hx - 16 * s - skW, ky - 14 * s, hx - 16 * s, Math.min(bunn - 86 * s, ky + 10 * s + bh + 36 * s));
+                RectF sr = new RectF(mx1 - skW, ky - 14 * s, mx1, Math.min(bunn - 86 * s, ky + 10 * s + bh + 36 * s));
                 kort(c, sr, sp >= 90 ? GRONN : (sp >= 70 ? GUL : ROED));
                 tekst(c, "SK\u00c5R", sr.left + 14 * s, sr.top + 20 * s, 12, DEMP, Paint.Align.LEFT, true);
                 tekst(c, "" + sp, sr.left + 14 * s, sr.bottom - 12 * s, Math.min(46, sr.height() / s * 0.6f), sp >= 90 ? GRONN : (sp >= 70 ? GUL : ROED), Paint.Align.LEFT, true);
@@ -1285,7 +1330,7 @@ public class MainActivity extends Activity {
                 tekst(c, "over grensa " + (int) (ovFortSek) + " s", sr.right - 14 * s, sr.top + 20 * s, 11, DEMP, Paint.Align.RIGHT, false);
             }
             // turtall
-            RectF tr = new RectF(22 * s, bunn - 74 * s, hx - 16 * s, bunn);
+            RectF tr = new RectF(mx0, bunn - 74 * s, mx1, bunn);
             kort(c, tr, KANT);
             double rp = turtall();
             tekst(c, "TURTALL", tr.left + 16 * s, tr.top + 22 * s, 13, DEMP, Paint.Align.LEFT, true);
@@ -1302,17 +1347,19 @@ public class MainActivity extends Activity {
             tekst(c, "Fartsgrenser \u00a9 OpenStreetMap-bidragsytere", tr.right - 16 * s, by1 + 16 * s, 11, Color.rgb(90, 90, 90), Paint.Align.RIGHT, false);
             // gir
             float gb = bunn - 70 * s - 12 * s - 56 * s - 12 * s;
-            RectF gk = new RectF(hx, top, W - 18 * s, gb);
+            RectF gk = new RectF(gx0, top, gx1, gb);
             String[] rad = girRaad();
             boolean raad = !rad[1].isEmpty();
             p.setStyle(Paint.Style.FILL); p.setColor(raad ? Color.rgb(20, 11, 4) : KORT); c.drawRoundRect(gk, 24 * s, 24 * s, p);
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * s); p.setColor(raad ? ORANSJE : KANT); c.drawRoundRect(gk, 24 * s, 24 * s, p);
             tekst(c, "GIR N\u00c5", gk.centerX(), gk.top + 30 * s, 16, GUL, Paint.Align.CENTER, true);
+            knapper.add(new Knapp(gk, "GIRKART"));   // 3.14: trykk paa giret = girkartet
+            tekst(c, "trykk for girkart", gk.centerX(), gk.top + 48 * s, 11, DEMP, Paint.Align.CENTER, false);
             float gsz = Math.min(gk.height() * 0.5f, gk.width() * 0.6f);
             tekst(c, gear.isEmpty() ? "\u2013" : gear, gk.centerX(), gk.top + 36 * s + gsz * 0.86f, gsz / s, TEKST, Paint.Align.CENTER, true);
             tekst(c, rad[1], gk.centerX(), gk.bottom - 44 * s, 28, ORANSJE, Paint.Align.CENTER, true);
             tekst(c, rad[2], gk.centerX(), gk.bottom - 18 * s, 15, Color.rgb(201, 201, 201), Paint.Align.CENTER, false);
-            RectF st = new RectF(hx, gb + 12 * s, W - 18 * s, gb + 12 * s + 70 * s);
+            RectF st = new RectF(gx0, gb + 12 * s, gx1, gb + 12 * s + 70 * s);
             kort(c, st, KANT);
             tekst(c, "MYKE START", st.left + 16 * s, st.top + 22 * s, 12, DEMP, Paint.Align.LEFT, true);
             tekst(c, ovMyke + " av " + ovStarter, st.left + 16 * s, st.top + 54 * s, 28, TEKST, Paint.Align.LEFT, true);
@@ -1321,8 +1368,69 @@ public class MainActivity extends Activity {
             tekst(c, "" + ovHard, k2, st.top + 54 * s, 28, ovHard > 0 ? GUL : TEKST, Paint.Align.LEFT, true);
             tekst(c, "TURTALL", k3, st.top + 22 * s, 12, DEMP, Paint.Align.LEFT, true);
             tekst(c, "" + ovTurt, k3, st.top + 54 * s, 28, ovTurt > 0 ? GUL : TEKST, Paint.Align.LEFT, true);
-            knapp(c, new RectF(hx, bunn - 56 * s, W - 18 * s, bunn), "START NY \u00d8KT", GRONN, "OVNY");
-            tekst(c, dagTxt + " \u00b7 denne \u00f8kta " + (int) (ovOktSek / 60) + " min", hx - 16 * s, bunn - 74 * s - 10 * s, 14, DEMP, Paint.Align.RIGHT, false);
+            knapp(c, new RectF(gx0, bunn - 56 * s, gx1, bunn), "START NY \u00d8KT", GRONN, "OVNY");
+            tekst(c, dagTxt + " \u00b7 denne \u00f8kta " + (int) (ovOktSek / 60) + " min", mx1, bunn - 74 * s - 10 * s, 14, DEMP, Paint.Align.RIGHT, false);
+        }
+
+        // ----- GIRKART (3.14) -----
+        void girkart(Canvas c) {
+            gkH.clear();
+            tekst(c, "GIRKART \u00b7 N\u00c5R SKAL GIRET FORESL\u00c5S", 16 * s, 34 * s, 22, GULL, Paint.Align.LEFT, true);
+            String[] mn = { "ROLIG", "NORMAL", "EKSTRA F\u00d8LSOM" };
+            float mw = 130 * s;
+            for (int i = 0; i < 3; i++) valg(c, new RectF(W - 16 * s - (3 - i) * (mw + 8 * s) + 8 * s, 8 * s, W - 16 * s - (2 - i) * (mw + 8 * s), 46 * s), mn[i], gkMod == i, "GKM:" + i);
+            float top = 56 * s, bunn = H - 10 * s, cw = (W - 32 * s - 2 * 10 * s) / 3f, ch = (bunn - top - 10 * s) / 2f;
+            int giret = -1; try { giret = Integer.parseInt(gear.trim()); } catch (Exception ignored) { }
+            double rp = turtall(), ld = !Double.isNaN(gl) ? gl : (Double.isNaN(last) ? Double.NaN : last / 100.0);
+            for (int g = 1; g <= 5; g++) {
+                int kol = (g - 1) % 3, rad = (g - 1) / 3;
+                RectF r = new RectF(16 * s + kol * (cw + 10 * s), top + rad * (ch + 10 * s), 16 * s + kol * (cw + 10 * s) + cw, top + rad * (ch + 10 * s) + ch);
+                kort(c, r, g == giret ? GULL : KANT);
+                tekst(c, g + ". GIR", r.left + 12 * s, r.top + 22 * s, 16, g == giret ? GULL : TEKST, Paint.Align.LEFT, true);
+                String v = (g < 5 ? "OPP " + gkRpm(g, 0) + "\u2013" + gkRpm(g, 1) : "") + (g > 1 ? (g < 5 ? "  " : "") + "NED " + gkRpm(g, 2) + "\u2013" + gkRpm(g, 3) : "");
+                tekst(c, v, r.right - 12 * s, r.top + 22 * s, 11, DEMP, Paint.Align.RIGHT, false);
+                float x0 = r.left + 34 * s, x1 = r.right - 14 * s, y0 = r.top + 34 * s, y1 = r.bottom - 22 * s;
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.rgb(14, 14, 14)); c.drawRect(x0, y0, x1, y1, p);
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1 * s);
+                for (int q = 1000; q <= 3000; q += 500) {
+                    float x = x0 + (q - GK_RMIN) / (float) (GK_RMAX - GK_RMIN) * (x1 - x0);
+                    p.setColor(Color.rgb(40, 40, 40)); c.drawLine(x, y0, x, y1, p);
+                    tekst(c, q % 1000 == 0 ? (q / 1000) + "k" : (q / 1000) + ",5k", x, y1 + 15 * s, 10, DEMP, Paint.Align.CENTER, false);
+                }
+                tekst(c, "100%", r.left + 6 * s, y0 + 10 * s, 9, DEMP, Paint.Align.LEFT, false);
+                tekst(c, "0%", r.left + 6 * s, y1, 9, DEMP, Paint.Align.LEFT, false);
+                tekst(c, "last", r.left + 6 * s, (y0 + y1) / 2 + 4 * s, 9, DEMP, Paint.Align.LEFT, false);
+                // linjer: opp (groenn) og ned (oransje); punktet nede = lav last, oppe = full last
+                for (int par = 0; par < 2; par++) {
+                    if (par == 0 && g == 5) continue;
+                    if (par == 1 && g == 1) continue;
+                    int i0 = par * 2, i1 = par * 2 + 1, farge = par == 0 ? GRONN : ORANSJE;
+                    float xa = x0 + (gkRpm(g, i0) - GK_RMIN) / (float) (GK_RMAX - GK_RMIN) * (x1 - x0);
+                    float xb = x0 + (gkRpm(g, i1) - GK_RMIN) / (float) (GK_RMAX - GK_RMIN) * (x1 - x0);
+                    p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3 * s); p.setColor(farge); c.drawLine(xa, y1, xb, y0, p);
+                    for (int k = 0; k < 2; k++) {
+                        float hx = k == 0 ? xa : xb, hy = k == 0 ? y1 : y0;
+                        boolean aktiv = gkDrag != null && gkDrag.g == g && gkDrag.i == (k == 0 ? i0 : i1);
+                        p.setStyle(Paint.Style.FILL); p.setColor(aktiv ? Color.WHITE : farge); c.drawCircle(hx, hy, (aktiv ? 13 : 10) * s, p);
+                        gkH.add(new GkH(hx, hy, x0, x1, g, k == 0 ? i0 : i1));
+                    }
+                }
+                tekst(c, g < 5 ? "\u2191 opp" : "", x1 - 4 * s, y0 + 14 * s, 10, GRONN, Paint.Align.RIGHT, true);
+                tekst(c, g > 1 ? "\u2193 ned" : "", x0 + 4 * s, y0 + 14 * s, 10, ORANSJE, Paint.Align.LEFT, true);
+                // her er du naa
+                if (g == giret && !Double.isNaN(rp) && !Double.isNaN(ld)) {
+                    float lx = x0 + (float) Math.max(0, Math.min(1, (rp - GK_RMIN) / (GK_RMAX - GK_RMIN))) * (x1 - x0);
+                    float ly = y1 - (float) Math.max(0, Math.min(1, ld)) * (y1 - y0);
+                    p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f * s); p.setColor(Color.WHITE); c.drawCircle(lx, ly, 7 * s, p);
+                }
+            }
+            // knapper i sjette rute
+            RectF r = new RectF(16 * s + 2 * (cw + 10 * s), top + ch + 10 * s, 16 * s + 2 * (cw + 10 * s) + cw, bunn);
+            float bh = (r.height() - 3 * 8 * s - 24 * s) / 3f;
+            knapp(c, new RectF(r.left, r.top, r.right, r.top + bh), "SEND TIL PC", GRONN, "GKSEND");
+            knapp(c, new RectF(r.left, r.top + bh + 8 * s, r.right, r.top + 2 * bh + 8 * s), "NULLSTILL", ORANSJE, "GKNULL");
+            knapp(c, new RectF(r.left, r.top + 2 * bh + 16 * s, r.right, r.top + 3 * bh + 16 * s), "LUKK", GULL, "GKLUKK");
+            tekst(c, pcIp == null ? "ingen kontakt med PC-en" : (gkSendtT == 0 ? "ikke sendt enn\u00e5" : "sendt til PC-en for " + siden(gkSendtT)), r.centerX(), r.bottom - 4 * s, 12, DEMP, Paint.Align.CENTER, false);
         }
 
         // {gjeldende gir, raad, tilleggstekst}
@@ -1709,6 +1817,11 @@ public class MainActivity extends Activity {
         if (a.startsWith("TUR:")) { turValg = a.substring(4); return; }
         if (a.equals("OVG:AUTO")) { ovAuto = true; ovManVei = -2; ovGrense = ovAutoGrense; return; }   // 3.12: tilbake til grense fra kartet
         if (a.startsWith("OVG:")) { ovGrense = Integer.parseInt(a.substring(4)); ovAuto = false; ovManVei = ovVeiNr; return; }
+        if (a.equals("GIRKART")) { gkApen = true; return; }   // 3.14
+        if (a.equals("GKLUKK")) { gkApen = false; return; }
+        if (a.equals("GKSEND")) { gkLagre(); gkSend(); settMelding(pcIp == null ? "Ingen kontakt med PC-en" : "Girkartet er sendt til PC-en"); return; }
+        if (a.equals("GKNULL")) { for (int[] g : girK) java.util.Arrays.fill(g, 0); gkLagre(); settMelding("Girkartet er nullstilt (" + GK_MOD[gkMod].replace('_', ' ') + ")"); return; }
+        if (a.startsWith("GKM:")) { gkMod = Integer.parseInt(a.substring(4)); gkMn++; gkLagre(); gkSend(); settMelding("Girforslag: " + GK_MOD[gkMod].replace('_', ' ')); return; }
         if (a.equals("OVNY")) { ovMyke = 0; ovStarter = 0; ovHard = 0; ovTurt = 0; ovFortSek = 0; ovOktSek = 0; ovLagre(); settMelding("Ny \u00f8kt startet"); return; }
         if (a.startsWith("TV:")) { tVarmer = a.substring(3); pref.edit().putString("tVarmer", tVarmer).apply(); return; }
         if (a.startsWith("TK:")) { tStart = ((tStart + Integer.parseInt(a.substring(3))) % 1440 + 1440) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
