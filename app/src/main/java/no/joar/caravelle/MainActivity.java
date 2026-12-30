@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.5";
+    static final String VERSJON = "3.6";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -106,7 +106,7 @@ public class MainActivity extends Activity {
     int[] snX = new int[400], snY = new int[400]; int snLen = 0, snDx = 1, snDy = 0, snNyDx = 1, snNyDy = 0, snMatX, snMatY, snPoeng = 0, snBest = 0;
     boolean snLever = false; long snT = 0; final java.util.Random rnd = new java.util.Random();
     static final int SN_B = 24, SN_H = 14;
-    int treFase = 0; long treT = 0, treGront = 0; double treSist = Double.NaN, treBest = 0, treEtterGul = Double.NaN; boolean treRodt = false;
+    int treFase = 0; long treT = 0, treGront = 0, treStage = 0, treA1 = 0; double treSist = Double.NaN, treBest = 0, treEtterGul = Double.NaN; boolean treRodt = false;
     int treRoll = 450;   // 3.4: rollout i ms - bilen bruker litt tid paa aa rulle ut av lyset, saa man slipper foer groent
     double v = Double.NaN, rpm = Double.NaN, boost = Double.NaN, hp = Double.NaN, nm = Double.NaN, kv = Double.NaN,
             lpm = Double.NaN, lpmSnitt = Double.NaN, last = Double.NaN;
@@ -789,13 +789,16 @@ public class MainActivity extends Activity {
             if (spiser) { snPoeng++; snMat(); }
         }
         // juletre: tre gule med 0,5 s mellom, saa groent (som bracket racing, full tree)
-        if (treFase >= 1 && treFase <= 3 && n - treT >= 500) { treFase++; treT = n; if (treFase == 4) treGront = n; }
     }
     // 3.4: som paa stripa: reaksjon = (trykk + rollout) - groent. Full tree: 0,5 s fra siste gule til groent.
     void treTrykk() {
         long n = System.currentTimeMillis();
-        if (treFase == 0 || treFase == 5) { treFase = 1; treT = n + 1000; treRodt = false; treSist = Double.NaN; treEtterGul = Double.NaN; return; }   // starter om 1 s
-        long gront = treFase == 4 ? treGront : treT + (4 - treFase) * 500L;
+        // 3.6: START = PRE-STAGE, 0,5 s senere STAGE, saa en tilfeldig ventetid 0,5-2,0 s, saa tre gule med 0,500 s mellom og groent
+        if (treFase == 0 || treFase == 5) {
+            treFase = 1; treT = n; treStage = n + 500; treA1 = treStage + 500 + rnd.nextInt(1501); treGront = treA1 + 1500;
+            treRodt = false; treSist = Double.NaN; treEtterGul = Double.NaN; return;
+        }
+        long gront = treGront;
         double r = (n + treRoll - gront) / 1000.0;
         treEtterGul = (n - (gront - 500)) / 1000.0;
         treSist = r; treFase = 5; treRodt = r < 0;
@@ -1569,7 +1572,7 @@ public class MainActivity extends Activity {
                 float r = Math.min(32 * s, (H - y0 - 40 * s) / 12.6f), tx = W * 0.25f;
                 long n = System.currentTimeMillis();
                 // 3.5: PRE-STAGE og STAGE oeverst (to smaa hvite lys hver side), saa kommer treet
-                boolean pre = treFase >= 1, stg = treFase >= 1 && n >= treT - 500;
+                boolean pre = treFase >= 1, stg = treFase == 5 || (treFase == 1 && n >= treStage);
                 float sr = r * 0.5f;
                 for (int k = 0; k < 2; k++) {
                     boolean paa = k == 0 ? pre : stg;
@@ -1581,12 +1584,12 @@ public class MainActivity extends Activity {
                 }
                 y0 += sr * 5.2f;
                 for (int i = 0; i < 3; i++) {
-                    boolean paa = treFase == i + 1;
+                    boolean paa = treFase == 1 && n >= treA1 + i * 500L && n < treA1 + (i + 1) * 500L;
                     p.setStyle(Paint.Style.FILL); p.setColor(paa ? Color.rgb(255, 190, 40) : Color.rgb(40, 32, 10));
                     c.drawCircle(tx - r * 1.3f, y0 + r * (1.3f + i * 2.5f), r, p); c.drawCircle(tx + r * 1.3f, y0 + r * (1.3f + i * 2.5f), r, p);
                 }
                 float gy = y0 + r * (1.3f + 3 * 2.5f), ry = gy + r * 2.5f;
-                p.setColor(treFase == 4 || (treFase == 5 && !treRodt) ? GRONN : Color.rgb(10, 40, 20));
+                p.setColor((treFase == 1 && n >= treGront) || (treFase == 5 && !treRodt) ? GRONN : Color.rgb(10, 40, 20));
                 c.drawCircle(tx - r * 1.3f, gy, r, p); c.drawCircle(tx + r * 1.3f, gy, r, p);
                 p.setColor(treRodt ? ROED : Color.rgb(45, 12, 10));
                 c.drawCircle(tx - r * 1.3f, ry, r, p); c.drawCircle(tx + r * 1.3f, ry, r, p);
