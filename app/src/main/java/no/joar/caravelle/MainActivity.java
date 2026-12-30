@@ -1035,8 +1035,10 @@ public class MainActivity extends Activity {
 
     static double tall(String s) { try { return Double.parseDouble(s); } catch (Exception e) { return Double.NaN; } }
 
+    String wbBuss = ""; long wbBussT = 0;   // 3.18: Webasto-status fra bussen (R4 v33)
     int dslAutoStart = 0;   // 3.17: START sendes en gang til av seg selv hvis varmeren bare vaaknet
     void r4Linje(String t, String fra) {
+        { int bi = t.indexOf(">>> WEBASTO BUSS: "); if (bi >= 0) { wbBuss = t.substring(bi + 18).replace("<<<", "").trim(); wbBussT = System.currentTimeMillis(); } }
         if (t.contains("DIESEL START:") && (t.contains("START SENDT, MEN") || t.contains("FORBINDELSEN BRUTT ETTER START")) && dslAutoStart < 1) {
             dslAutoStart++;
             final String kmd = "DIESEL:START";
@@ -1756,6 +1758,10 @@ public class MainActivity extends Activity {
             kort(c, ds, dslGaar ? ORANSJE : KANT);
             tekst(c, "WEBASTO", wb.left + 16 * s, wb.top + 30 * s, 20, TEKST, Paint.Align.LEFT, true);
             tekst(c, "original \u00b7 via CAN", wb.right - 16 * s, wb.top + 30 * s, 12, DEMP, Paint.Align.RIGHT, false);
+            if (!wbBuss.isEmpty() && System.currentTimeMillis() - wbBussT < 6 * 3600000L) {   // 3.18: VARMER GAAR / BARE VIFTE / AV fra bussen
+                String bt = wbBuss.replace("GAAR", "G\u00c5R");
+                tekst(c, bt, wb.left + 16 * s, wb.top + 56 * s, 18, wbBuss.startsWith("VARMER") ? ORANSJE : (wbBuss.startsWith("BARE") ? BLAA : DEMP), Paint.Align.LEFT, true);
+            }
             tekst(c, fmt(Double.isNaN(vann) ? kv : vann, 0) + "\u00b0", wb.centerX(), wb.top + wb.height() * 0.42f, 64, wbGaar ? GULL : TEKST, Paint.Align.CENTER, false);
             tekst(c, "KJ\u00d8LEVANN", wb.centerX(), wb.top + wb.height() * 0.42f + 22 * s, 12, DEMP, Paint.Align.CENTER, true);
             tekst(c, forkort(wbTxt, 40), wb.centerX(), wb.top + wb.height() * 0.58f, 13, DEMP, Paint.Align.CENTER, false);
