@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.2";
+    static final String VERSJON = "3.3";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -1273,7 +1273,7 @@ public class MainActivity extends Activity {
             String[][] f = {
                     { "tripp", "TRIPP", fmt(tripp, 1), "km", "kj\u00f8retid " + tid(trippTid) },
                     { "kost", "TURKOSTNAD", fmt(tripp * krPrKm, 0), "kr", fmt(krPrKm, 2) + " kr/km" },
-                    { "snitt", "SNITTFART", fmt(turKjort > 30 ? tripp / (turKjort / 3600.0) : Double.NaN, 0), "km/t", "n\u00e5r den ruller" },
+                    { "snitt", "SNITTFART", fmt(trippTid > 30 ? tripp / (trippTid / 3600.0) : Double.NaN, 0), "km/t", "n\u00e5r den ruller" },
                     { "topp", "TOPPFART", fmt(turTopp, 0), "km/t", "denne turen" },
                     { "skift", "GIRSKIFT", fmt(turSkift, 0), "", tripp > 0.5 ? fmt(turSkift / tripp, 1) + " per km" : "" },
                     { "boost", "H\u00d8YESTE BOOST", fmt(turBoost, 2), "bar", "denne turen" },
