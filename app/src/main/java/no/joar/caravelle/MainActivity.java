@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.15";
+    static final String VERSJON = "3.16";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -1357,6 +1357,20 @@ public class MainActivity extends Activity {
             tekst(c, "trykk for girkart", gk.centerX(), gk.top + 48 * s, 11, DEMP, Paint.Align.CENTER, false);
             float gsz = Math.min(gk.height() * 0.5f, gk.width() * 0.6f);
             tekst(c, gear.isEmpty() ? "\u2013" : gear, gk.centerX(), gk.top + 36 * s + gsz * 0.86f, gsz / s, TEKST, Paint.Align.CENTER, true);
+            {   // 3.16: spoekelsesgir ved siden av hovedgiret - til hoeyre for opp, til venstre for ned
+                int gi2 = -1, gh2 = -1;
+                try { gi2 = Integer.parseInt(gear.trim()); } catch (Exception ignored) { }
+                try { gh2 = Integer.parseInt(ghost.trim()); } catch (Exception ignored) { }
+                if (gh2 < 1 && rad[1].startsWith("\u2191") && gi2 > 0) gh2 = gi2 + 1;
+                if (gh2 < 1 && rad[1].startsWith("\u2193") && gi2 > 1) gh2 = gi2 - 1;
+                if (gi2 > 0 && gh2 > 0 && gh2 != gi2) {
+                    float gs2 = gsz * 0.55f, gy = gk.top + 36 * s + gsz * 0.86f;
+                    float gxp = gh2 > gi2 ? gk.right - (gk.right - gk.centerX()) * 0.28f : gk.left + (gk.centerX() - gk.left) * 0.28f;
+                    int pulse = 70 + (int) (50 * Math.abs(Math.sin(System.currentTimeMillis() / 400.0)));
+                    tekst(c, "" + gh2, gxp, gy - gsz * 0.12f, gs2 / s, Color.argb(pulse, 255, 255, 255), Paint.Align.CENTER, true);
+                    tekst(c, gh2 > gi2 ? "\u203a" : "\u2039", gh2 > gi2 ? gxp - gs2 * 0.55f : gxp + gs2 * 0.55f, gy - gsz * 0.2f, gs2 * 0.5f / s, Color.argb(pulse, 240, 160, 60), Paint.Align.CENTER, true);
+                }
+            }
             tekst(c, rad[1], gk.centerX(), gk.bottom - 44 * s, 28, ORANSJE, Paint.Align.CENTER, true);
             tekst(c, rad[2], gk.centerX(), gk.bottom - 18 * s, 15, Color.rgb(201, 201, 201), Paint.Align.CENTER, false);
             RectF st = new RectF(gx0, gb + 12 * s, gx1, gb + 12 * s + 70 * s);
