@@ -81,7 +81,7 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
 
-    static final String VERSJON = "3.19";
+    static final String VERSJON = "3.20";
     static final int R4_UT = 5020, R4_INN = 5021, STROM = 5023, R4_PC = 5024, PC_KMD = 5025, PC_FG = 5026;   // 3.1: R4 via PC-en, kommandoer og fartsgrense til PC-en
     static final String PC_SIDE = ":1880/dashboard/phone-ultimate-v3";
     static final String[] SIDER = { "KJ\u00d8R", "\u00d8VELSE", "LIVE", "TUR", "VARMER", "TIMER", "BIL", "GRAF", "REKORD", "SPILL", "STATUS", "PC", "R4" };   // 3.2: REKORD og SPILL
@@ -1857,7 +1857,7 @@ public class MainActivity extends Activity {
             knapp(c, new RectF(v.right - 12 * s - bw2, by, v.right - 12 * s, by + rh), "AVBRYT", ROED, "TAVBRYT");
 
             kort(c, h, KANT);
-            tekst(c, "DETTE STAAR I R4", h.left + 16 * s, h.top + 30 * s, 20, TEKST, Paint.Align.LEFT, true);
+            tekst(c, "DETTE ST\u00c5R I R4", h.left + 16 * s, h.top + 30 * s, 20, TEKST, Paint.Align.LEFT, true);
             float hy = h.top + 70 * s;
             String dt = timerTolk(dslTimer, dslTimerT), wt = timerTolk(wbTimer, wbTimerT);
             tekst(c, "KINAVARMER", h.left + 16 * s, hy, 14, DEMP, Paint.Align.LEFT, true);
@@ -2100,7 +2100,7 @@ public class MainActivity extends Activity {
         if (a.equals("OVNY")) { ovArkiver(); ovMyke = 0; ovStarter = 0; ovHard = 0; ovTurt = 0; ovFortSek = 0; ovOktSek = 0; ovRolig = 0; ovGirOk = 0; ovKvelt = 0; ovGronnSek = 0; ovOktKm = 0; ovGronnMinSist = 0; ovOverSist = 0; ovHend = ""; ovLagre(); settMelding("Ny \u00f8kt startet"); return; }
         if (a.startsWith("TV:")) { tVarmer = a.substring(3); pref.edit().putString("tVarmer", tVarmer).apply(); return; }
         if (a.startsWith("TK:")) { tStart = ((tStart + Integer.parseInt(a.substring(3))) % 1440 + 1440) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
-        if (a.equals("TNAA")) { Calendar k = Calendar.getInstance(); tStart = ((k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE) + 15 + 4) / 5 * 5) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
+        if (a.equals("TNAA")) { Calendar k = naaKal(); tStart = ((k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE) + 15 + 4) / 5 * 5) % 1440; pref.edit().putInt("tStart", tStart).apply(); return; }
         if (a.startsWith("TM:")) { tKjor = Integer.parseInt(a.substring(3)); pref.edit().putInt("tKjor", tKjor).apply(); return; }
         if (a.equals("TSETT")) { timerSett(); return; }
         if (a.equals("VELKOMST_LUKK")) { velkomstT = 0; return; }
@@ -2121,7 +2121,7 @@ public class MainActivity extends Activity {
     }
 
     int minTilStart() {
-        Calendar k = Calendar.getInstance();
+        Calendar k = naaKal();   // 3.20: PC-ens klokke (radioen kan tro det er 02:00)
         int naa = k.get(Calendar.HOUR_OF_DAY) * 60 + k.get(Calendar.MINUTE);
         int m = tStart - naa;
         if (m <= 0) m += 1440;
@@ -2159,9 +2159,9 @@ public class MainActivity extends Activity {
 
     static String klokke(int min) { min = ((min % 1440) + 1440) % 1440; return String.format(Locale.US, "%02d:%02d", min / 60, min % 60); }
 
-    static String klokkeOm(long fra, long min) {
-        Calendar k = Calendar.getInstance(); k.setTimeInMillis(fra + min * 60000L);
-        Calendar i = Calendar.getInstance();
+    String klokkeOm(long fra, long min) {
+        Calendar k = Calendar.getInstance(); k.setTimeInMillis(fra + tidKorr + min * 60000L);
+        Calendar i = naaKal();
         String d = k.get(Calendar.DAY_OF_YEAR) != i.get(Calendar.DAY_OF_YEAR) ? "i morgen " : "";
         return d + "kl. " + String.format(Locale.US, "%02d:%02d", k.get(Calendar.HOUR_OF_DAY), k.get(Calendar.MINUTE));
     }
@@ -2170,7 +2170,7 @@ public class MainActivity extends Activity {
     static final Pattern P_TSTOPP = Pattern.compile("(?i)stopper(?: automatisk)? om (\\d+) min");
 
     // gjoer R4-teksten om til klokkeslett
-    static String timerTolk(String x, long t) {
+    String timerTolk(String x, long t) {
         if (x == null || x.isEmpty() || t == 0) return "ikke sjekket enn\u00e5";
         Matcher m = P_TSTART.matcher(x);
         if (m.find()) return "starter " + klokkeOm(t, Long.parseLong(m.group(1))) + ", g\u00e5r i " + m.group(2) + " min";
