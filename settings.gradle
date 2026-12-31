@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "CaravelleApp"
 include ':app'
+include ':mobil'
